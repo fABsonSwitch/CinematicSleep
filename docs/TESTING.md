@@ -1,0 +1,1 @@
+Run `g++ -std=c++20 -O2 -pthread -Isrc tests/OrbitTests.cpp -o orbit && ./orbit` and the equivalent for PresentationTests.cpp. See test-results.txt for results, Specification.txt for outstanding native acceptance matrix, AUDIT.md for blockers. No in-game tests yet. Do not use production mods for first native tests.

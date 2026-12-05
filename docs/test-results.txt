@@ -1,0 +1,8 @@
+Executed in Linux container, g++ C++20 -O2 (assertions enabled).
+Original Day Counter portable core/raster: PASS; patched same suite: PASS.
+Original JavaChat core: 471 passed, 0 failed; patched same suite: 471 passed, 0 failed.
+Orbit tests: PASS (30/60/120/144 FPS equivalent paths, cancellation, exactly-once release).
+Presentation tests: PASS (disabled/missing provider, invalid margin, duplicate, expiry, stale token, rollover, reset, partial rollback, renew failure).
+Both companion provider tests: PASS.
+Day Counter layout tests: PASS (bottom centre, fitted scale, bounds, original placement across fonts and dimensions).
+No Windows compile, native hook validation, Minecraft gameplay, HUD screenshots, OBS measurements or shader tests performed. The provider/layout tests are portable, not evidence of runtime integration.
