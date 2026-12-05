@@ -54,13 +54,11 @@ std::uint32_t cameraActive() noexcept {
   return serial;
  }catch(...){clear();return 0;}
 }
-// The native isInBedScreen() predicate is mandatory. Require the same scene name as
-// the client's current screen, or an exact known bed-screen alias. Never hide an
-// arbitrary overlay merely because its name contains "sleep".
+// Require an exact known bed screen alias, or native isInBedScreen() plus
+// exact current screen identity. Never suppress an arbitrary sleep-named overlay.
 static bool bedName(std::string_view name) noexcept {return cs::exactBedScreen(name);}
 static bool uiActive() noexcept {return cameraActive()&&!revealed.load(std::memory_order_acquire);}
 template<class Scene> static bool isBedScene(Scene const& scene) noexcept {
- if(!uiActive())return false;
  try {
   auto name=scene.getScreenName();
   if(bedName(name))return true;
@@ -84,7 +82,7 @@ LL_TYPE_INSTANCE_HOOK(SleepLegacyView,ll::memory::HookPriority::Lowest,ScreenVie
 // skip only drawing and prevent hidden bed controls receiving new activation input.
 LL_TYPE_INSTANCE_HOOK(SleepOreView,ll::memory::HookPriority::Lowest,OreUI::Scene,
  &OreUI::Scene::$render,void,::ScreenContext& context,::FrameRenderObject const& object){
- if(oreReady.load()&&isBedScene(*this))return;
+ if(oreReady.load()&&uiActive()&&isBedScene(*this))return;
  origin(context,object);
 }
 // The SDK declares $ thunks for these virtual methods but does not export them
@@ -96,10 +94,9 @@ LL_TYPE_INSTANCE_HOOK(SleepOreView,ll::memory::HookPriority::Lowest,OreUI::Scene
 // cameraActive(); controller/touch can then use the restored native controls.
 // A short debounce also consumes the matching release/raw event.
 template<class Scene> static bool consumeHiddenInput(Scene const& scene,bool backendReady,bool activation) noexcept {
- if(!backendReady||!cameraActive())return false;
+ if(!backendReady||!cameraActive()||!isBedScene(scene))return false;
  if(revealed.load(std::memory_order_acquire))
   return std::uint32_t(clockMs()-revealTime.load(std::memory_order_relaxed))<250u;
- if(!isBedScene(scene))return false;
  if(activation){revealTime=clockMs();revealed.store(true,std::memory_order_release);}
  return true;
 }
