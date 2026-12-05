@@ -2,6 +2,15 @@
 // Playback 0.4.3 used to identify renderer hook/field names; independent implementation.
 #include "SleepOrbit.h"
 #include "SleepScreen.h"
+#include "FramePresentationPolicy.h"
+#include "mc/deps/ecs/gamerefs_entity/EntityContext.h"
+#include "mc/deps/minecraft_camera/components/CameraFadeEffectComponent.h"
+#include "mc/client/gui/VisibilityFlag.h"
+#include "mc/client/gui/controls/UIControl.h"
+#include "mc/client/gui/controls/VisualTree.h"
+#include "mc/client/gui/screens/ScreenView.h"
+#include <memory>
+#include <string_view>
 #include "mc/client/renderer/game/GameRenderer.h"
 #include "mc/deps/ecs/gamerefs_entity/GameRefsEntity.h"
 #include "mc/deps/minecraft_camera/CameraRegistry.h"
@@ -41,7 +50,8 @@
 #pragma comment(lib,"version.lib")
 namespace cs_native {
 std::atomic<bool> enabled=false, probeSleep=true, experiment=false;
-constexpr char BuildId[]="CinematicSleep-dev5-frame-camera-20261205";
+constexpr char BuildId[]="CinematicSleep-dev6-presentation-20261205";
+std::atomic<bool> presentationEnabled=true, suppressSleepFade=true, hideGameplayHud=true;
 cs::Settings settings{}; // configured before installing hooks; never changed while enabled
 std::atomic<unsigned> generation{0};
 static auto& logger(){return ll::mod::NativeMod::current()->getLogger();}
@@ -65,6 +75,7 @@ struct LocalState {
  cs::SleepOrbit orbit; unsigned gen{}; std::uint64_t id{}; int dim{};
  LocalPlayer const* player{}; bool seen{},sleeping{},failed{},firstMatch{},moving{},denied{};
  unsigned missed{},attempts{}; bool viewReached{}; double started{};
+ bool fadeObserved{},fadeMissLogged{},hudObserved{},screenObserved{},presentationObserved{};
  void reset(){*this=LocalState{};}
 };
 thread_local LocalState state;
@@ -165,6 +176,88 @@ struct FrameCameraScope {
 };
 thread_local FrameCameraScope* activeScope=nullptr;
 thread_local bool frameInProgress=false;
+
+// This is a query of the existing render transaction, not a new camera state.
+// It is valid only on the render thread, while the verified orbit owns this frame.
+// Companions call with a held DLL reference; no callbacks or pointers cross DLLs.
+static bool presentationFrameActive() noexcept {
+ return cs::presentationFrame(enabled.load(std::memory_order_acquire),presentationEnabled.load(),
+    frameInProgress,submitted.has_value(),state.firstMatch,state.failed,state.orbit.active());
+}
+extern "C" __declspec(dllexport) std::uint32_t csSleepPresentationFrameV1() noexcept {
+ return presentationFrameActive()?1u:0u;
+}
+using FadeComponent=MinecraftCamera::CameraFadeEffectComponent;
+template<class Registry> static FadeComponent* registrySleepFade(Registry& registry) {
+ if constexpr(requires{registry.ctx().template find<FadeComponent>();}){
+  return registry.ctx().template find<FadeComponent>();
+ }else return nullptr;
+}
+static FadeComponent* sleepFade(LocalPlayer& player){
+ auto& registry=player.getEntityContext().getRegistry();
+ return registrySleepFade(registry);
+}
+// A presentation-only render scope. Do not edit the fade keyframes or the
+// sleeping owner bit, because the real wake system still owns that animation.
+class FrameSleepFade {
+ LocalPlayer* owner{};FadeComponent* identity{};float oldAlpha{};
+ std::uint64_t id{};int dim{};
+public:
+ FrameSleepFade()=default;
+ FrameSleepFade(FrameSleepFade const&)=delete;
+ FrameSleepFade& operator=(FrameSleepFade const&)=delete;
+ bool apply(){
+  if(!presentationFrameActive()||!suppressSleepFade.load())return false;
+  auto client=ll::service::getClientInstance();auto* player=client?client->getLocalPlayer():nullptr;
+  if(!player||player!=state.player||!player->isSleeping()||!player->hasRuntimeID())return false;
+  auto* component=sleepFade(*player);if(!component)return false;
+  auto color=component->mColor.get();float alpha=component->mFadeAnimation->mCurrentValue.get();
+  if(!cs::sleepFadeMatches(component->mPlayerWasSleeping.get(),color.r,color.g,color.b,alpha))return false;
+  owner=player;identity=component;id=state.id;dim=state.dim;oldAlpha=alpha;
+  component->mFadeAnimation->mCurrentValue=0.f;
+  return true;
+ }
+ ~FrameSleepFade() noexcept {
+  if(!identity)return;
+  try{
+   auto client=ll::service::getClientInstance();auto* p=client?client->getLocalPlayer():nullptr;
+   if(p!=owner||!p||!p->hasRuntimeID()||
+      static_cast<std::uint64_t>(p->getRuntimeID().rawID)!=id||
+      static_cast<int>(p->getDimensionId())!=dim)return;
+   auto* live=sleepFade(*p);
+   // Compare ownership and the exact value we wrote. If wake/tick changed
+   // the animation, leave its newer state alone.
+   if(live==identity&&p->isSleeping()&&live->mPlayerWasSleeping.get()&&
+      live->mFadeAnimation->mCurrentValue.get()==0.f){
+     auto color=live->mColor.get();
+     if(cs::sleepFadeMatches(true,color.r,color.g,color.b,oldAlpha))live->mFadeAnimation->mCurrentValue=oldAlpha;
+   }
+  }catch(...){}
+ }
+};
+// Suppress only the stock gameplay view's root for this draw; never return
+// early from ScreenView::render, so the LL UI event bus and companion draws
+// can still run. No change to F1, saved HUD state or screen stack.
+LL_TYPE_INSTANCE_HOOK(CinematicGameplayHud,ll::memory::HookPriority::Lowest,ScreenView,
+ &ScreenView::render,void,UIRenderContext& context){
+ if(!presentationFrameActive()||!hideGameplayHud.load())return origin(context);
+ auto const& tree=mVisualTree;
+ if(!tree||!tree->mRootControl||!cs::gameplayHudView(getScreenName()))return origin(context);
+ // Root identity must match the exact gameplay view. Never hide the bed
+ // scene or a menu, even if its name merely contains "hud".
+ auto const& name=*tree->mRootControlName;
+ if(name!="hud.hud_screen"&&name!="hud.crosshair_screen"&&name!="hud.debug_screen"&&name!="hud.toast_screen"&&
+    name!="crosshair.crosshair_screen"&&name!="debug_screen.debug_screen"&&name!="toast_screen.toast_screen")return origin(context);
+ struct Restore{
+  std::shared_ptr<UIControl> root;::ui::VisibilityFlag previous;
+  ~Restore(){if(root&&static_cast<::ui::VisibilityFlag>(root->mVisible)==::ui::VisibilityFlag::None)root->mVisible=previous;}
+ };
+ auto root=tree->mRootControl.get();Restore restore{root,static_cast<::ui::VisibilityFlag>(root->mVisible)};
+ root->mVisible=::ui::VisibilityFlag::None;
+ if(!state.hudObserved){state.hudObserved=true;logger().info("Cinematic gameplay HUD render suppressed: {}",name);}
+ origin(context);
+}
+
 struct FrameGuard {
  FrameGuard(){frameInProgress=true;}
  ~FrameGuard(){submitted.reset();activeScope=nullptr;frameInProgress=false;}
@@ -184,6 +277,7 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
    bool sleeping=p->isSleeping();
    if(!state.seen||state.sleeping!=sleeping){
     state.seen=true;state.sleeping=sleeping;state.failed=false;state.firstMatch=false;state.moving=false;state.denied=false;state.missed=0;state.attempts=0;state.started=0;
+    state.fadeObserved=false;state.fadeMissLogged=false;state.hudObserved=false;state.screenObserved=false;state.presentationObserved=false;
     if(probeSleep)logger().info("Frame sleep state: sleeping={} dimension={}",sleeping,dim);
    }
    auto* camera=gameCamera(*client);
@@ -204,8 +298,25 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
    }
   }
  }catch(...){activeScope=nullptr;scope.reset();submitted.reset();state.orbit.cancel();if(!state.failed){state.failed=true;logger().warn("Early camera application failed; vanilla retained.");}}
- // A single call to the original renderer. Scope persists through this whole frame.
- origin(partialTick);
+ // Presentation is independent of the existing camera transaction. Keep the
+ // exact Dev5 camera call and cleanup order. Never fail the orbit for an
+ // unavailable presentation field.
+ {
+  FrameSleepFade fade;
+  if(presentationFrameActive()){
+   try{
+    if(!state.presentationObserved){state.presentationObserved=true;logger().info("Dev6 presentation active on verified camera frame.");}
+    if(!state.screenObserved){state.screenObserved=true;auto client=ll::service::getClientInstance();if(client)logger().info("Dev6 sleep screen name: {}",client->getScreenName());}
+    if(fade.apply()){
+     if(!state.fadeObserved){state.fadeObserved=true;logger().info("Dev6 stock sleep fade alpha suppressed for render.");}
+    }else if(suppressSleepFade.load()&&!state.fadeObserved&&!state.fadeMissLogged&&now()-state.started>2.0){
+     state.fadeMissLogged=true;logger().warn("Sleep fade component/tint not identified; native fade retained.");
+    }
+   }catch(...){if(!state.fadeMissLogged){state.fadeMissLogged=true;logger().warn("Sleep fade presentation unavailable; camera retained.");}}
+  }
+  // A single call to the original renderer, as in Dev5.
+  origin(partialTick);
+ }
  if(submitted&&!state.viewReached&&now()-state.started>1.5&&!state.moving){state.failed=true;state.orbit.cancel();logger().warn("Final view hook did not observe the orbit; returning to vanilla.");}
  submitted.reset();activeScope=nullptr;scope.reset();
 }
@@ -258,13 +369,14 @@ LL_TYPE_INSTANCE_HOOK(SleepObserver,ll::memory::HookPriority::Normal,LevelRender
  }catch(...){obs={};}
 }
 class Mod{
- ll::mod::NativeMod& mod=*ll::mod::NativeMod::current();bool configured=false,frameInstalled=false,viewInstalled=false,observerInstalled=false;
+ ll::mod::NativeMod& mod=*ll::mod::NativeMod::current();bool configured=false,frameInstalled=false,viewInstalled=false,observerInstalled=false,hudInstalled=false;
 public:
  static Mod& instance(){static Mod m;return m;}
  bool load(){mod.getLogger().info("Build identity: {}",BuildId);try{auto path=mod.getConfigDir()/"settings.json";if(std::filesystem::exists(path)){
   std::ifstream in(path);auto j=nlohmann::json::parse(in);configured=j.value("enabled",false);probeSleep=j.value("probeSleep",true);experiment=j.value("experimentalCamera",false);
+  presentationEnabled=j.value("presentation",true);suppressSleepFade=j.value("suppressSleepFade",true);hideGameplayHud=j.value("hideGameplayHud",true);
   settings.radius=j.value("radius",35.);settings.height=j.value("height",20.);settings.speed=j.value("speed",5.);settings.entry=j.value("entry",1.);settings.clockwise=j.value("clockwise",true);settings.targetOffset=j.value("targetOffset",0.);settings.normalize();
- }else{std::filesystem::create_directories(path.parent_path());std::ofstream out(path);out<<nlohmann::json{{"enabled",false},{"probeSleep",true},{"experimentalCamera",false}}.dump(2);}
+ }else{std::filesystem::create_directories(path.parent_path());std::ofstream out(path);out<<nlohmann::json{{"enabled",false},{"probeSleep",true},{"experimentalCamera",false},{"presentation",true},{"suppressSleepFade",true},{"hideGameplayHud",true}}.dump(2);}
  mod.getLogger().info("Settings: path={} enabled={} probeSleep={} experimentalCamera={}",path.string(),configured,probeSleep.load(),experiment.load());
  }catch(...){configured=false;mod.getLogger().warn("Invalid settings; hooks disabled. Existing config preserved.");}return true;}
  bool enable(){if(!configured){mod.getLogger().info("Cinematic Sleep disabled in settings.");return true;}try{
@@ -273,11 +385,16 @@ public:
   if(experiment.load()){
    if(SleepView::hook(true)!=0){disable();mod.getLogger().error("Final view hook unavailable; disabled.");return true;}viewInstalled=true;
    if(SleepFrame::hook(true)!=0){disable();mod.getLogger().error("Frame camera hook unavailable; disabled.");return true;}frameInstalled=true;
+   if(presentationEnabled.load()&&hideGameplayHud.load()){
+    try{hudInstalled=CinematicGameplayHud::hook(true)==0;}catch(...){hudInstalled=false;}
+    if(!hudInstalled)mod.getLogger().warn("Gameplay HUD hook unavailable; native HUD retained.");
+   }
   }
   generation.fetch_add(1);enabled=true;
-  mod.getLogger().warn("Experimental camera build: camera={} (HUD unchanged; no companion integrations).",experiment.load());return true;
+  mod.getLogger().warn("Dev6 camera={} presentation={} hudHook={} fade={} (sleep scene/input not overridden).",experiment.load(),presentationEnabled.load(),hudInstalled,suppressSleepFade.load());return true;
  }catch(...){disable();return false;}}
  bool disable(){enabled=false;generation.fetch_add(1);bool ok=true;
+  if(hudInstalled){if(CinematicGameplayHud::unhook(true))hudInstalled=false;else ok=false;}
   if(frameInstalled){if(SleepFrame::unhook(true))frameInstalled=false;else ok=false;}
   if(viewInstalled){if(SleepView::unhook(true))viewInstalled=false;else ok=false;}
   if(observerInstalled){if(SleepObserver::unhook(true))observerInstalled=false;else ok=false;}

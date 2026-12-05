@@ -7,5 +7,8 @@
   "speed": 5,
   "entry": 1,
   "clockwise": true,
-  "targetOffset": 0
+  "targetOffset": 0,
+  "presentation": true,
+  "suppressSleepFade": true,
+  "hideGameplayHud": true
 }

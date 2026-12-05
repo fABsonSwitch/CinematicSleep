@@ -1,6 +1,5 @@
-# v1.0.0 development revision 2
-- Retain existing tested orbit/session core.
-- Add portable expiring presentation provider and rollback transaction.
-- Separate optional companion patches for existing Day Counter and JavaChat.
-- Remove incomplete preview's vanilla chat suppression; diagnostic has no presentation side effects.
-- Use loader package 26.60.10; CI release gate intentionally prevents playable artifact.
+# Dev6 — presentation test
+- Preserved user-tested Dev5 camera baseline.
+- Added stock fade alpha render scope, recognised gameplay HUD draw scope, and read-only optional companion ABI.
+- Added portable frame eligibility and stock-fade identity tests, build export and hash verification.
+- Ore UI bed controls/status, remote Day Counter time and live performance/multiplayer remain unresolved. No release claim.
