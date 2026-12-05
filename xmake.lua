@@ -27,7 +27,7 @@ if has_config("with_native_probe") then
         add_files("src/Native.cpp", "src/MemoryOperators.cpp")
         add_includedirs("src")
 end
-for _, name in ipairs({"Orbit", "Presentation"}) do
+for _, name in ipairs({"Orbit", "Presentation", "SleepOrbit"}) do
     target(name .. "Tests")
         set_kind("binary")
         set_languages("c++20")

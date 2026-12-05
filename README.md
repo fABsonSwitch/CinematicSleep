@@ -1,15 +1,11 @@
-# Cinematic Sleep v1.0.0 — development revision 2
+# Cinematic Sleep v1.0.0 — dev5 frame camera experiment
 
-**Not playable.** No orbit is connected to the game renderer. No full HUD suppression is enabled. Do not install companion patches in your production setup yet. This repository is a GitHub-ready development checkpoint with a read-only Windows sleep probe, an independent orbit controller, and a tested presentation-lease protocol. The original Day Counter and JavaChat remain unchanged.
+This is a camera-only experimental development build, not a verified release. The previous diagnostic DLL successfully observed sleep/wake in all three vanilla perspectives, but did not contain an orbit. The previous experiment used a late view-matrix rewrite; source references warn that it can lose terrain geometry. Dev5 instead scopes changes to the active native camera components over the render frame, restores fields still owned by the mod, and checks the final view without rewriting its matrices. This is not proof of in-game camera output.
 
-## GitHub
-1. Create a new private repository `CinematicSleep` (not Day Counter or JavaChat).
-2. Extract this ZIP and upload the contents, including hidden `.github/workflows/build.yml`. Use GitHub Desktop or git if browser upload misses dot-directories.
-3. Open Actions → Cinematic Sleep validation. Portable checks run first; Windows then builds the **read-only** probe using the same LeviLamina 26.60.10 client package pin as the supplied Day Counter and JavaChat projects. Transitive package versions are not locked; CI must establish them. The final release-gate job intentionally fails until the camera/HUD integration is ready. Do not interpret that gate as a C++ compile error.
-4. A successful native-probe job may publish `CinematicSleep-DIAGNOSTIC-ONLY-windows-x64`. This is optional for a separate test instance, not a cinematic release. Probe defaults to disabled; after first load set `enabled` true in its own settings.json and restart. Send the Actions build log first; no production installation is required.
+## Build and test
+Actions runs portable tests and Windows x64 compilation against LeviLamina 26.60.13 with LLVM 22. No intentional release failure. Download only the artifact named CinematicSleep-dev5-FRAME-CAMERA-windows-x64 from a successful run, and check BUILD_ID.txt for the matching commit, build identity and SHA256. On a disposable test instance, replace only the CinematicSleep DLL and manifest. Preserve the existing config; set enabled, probeSleep and experimentalCamera to true. Start a creative test world with other camera mods disabled, set time to night, sleep, wake and check the video/log. Escape cancels the shot; vanilla sleep controls remain available. Test with camera mods and multiplayer only after singleplayer succeeds. A build log cannot prove the view renders.
 
-## Scope
-- Orbit math/lifecycle and presentation acquisition/rollback tests run on Linux. No native Windows build or game test has been performed here.
-- Companion patches are separate archives, not dependencies to install now. They implement a lease-based position-only override in the existing Day Counter draw path and draw-only suppression after JavaChat history sync. These are source patches, not binaries.
-- Provider ABI is specified in docs/PRESENTATION.md. A real camera adapter must own an active session before acquiring providers; no provider acquisition is wired into the diagnostic. The Day Counter still requires its original gameplay/hud_screen/F1 gates. This intentionally prevents unsupported menu rendering; it is not yet proof the counter is visible while asleep. Its disabled/remote restrictions remain intact.
-- No ModMenuBE controls, real camera override, shader transition, native all-HUD suppression or third-party overlay coverage is claimed. See docs/AUDIT.md for blockers and next steps.
+## What remains
+Selective HUD, chat and Leave Bed suppression, Day Counter bottom-centre and remote guest support, collision/culling validation, exact third-party camera restoration, ModMenuBE, shader/OBS performance and live multiplayer are not verified or implemented here. The existing optional companion patches are not installed or modified. Do not use in production until these requirements are met.
+
+Lamium (LGPL-3.0-only) and Playback (AGPL-3.0) provided API names and technical limitations; the camera-frame implementation uses an independent scoped transaction, not Playback's replay system. See NOTICE.txt and license texts. No server modifications or player movement are intended.

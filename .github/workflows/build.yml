@@ -17,7 +17,7 @@ jobs:
             g++ -std=c++20 -O2 -pthread -Isrc tests/${t}Tests.cpp -o /tmp/${t}Tests
             /tmp/${t}Tests
           done
-  windows-native-probe:
+  windows-camera-build:
     needs: portable
     runs-on: windows-latest
     timeout-minutes: 60
@@ -27,8 +27,8 @@ jobs:
         shell: pwsh
         run: |
           $source = Get-Content src/Native.cpp -Raw
-          if (!$source.Contains('Experimental sleep view submitted') -or !$source.Contains('experimentalCamera')) {
-            throw 'Old diagnostic Native.cpp detected. Replace src/Native.cpp with the Dev 3 version.'
+          if (!$source.Contains('CinematicSleep-dev5-frame-camera-20261205') -or !$source.Contains('Experimental sleep view submitted') -or !$source.Contains('experimentalCamera')) {
+            throw 'Old diagnostic Native.cpp detected. Replace src/Native.cpp with the Dev 5 version.'
           }
       - uses: xmake-io/github-action-setup-xmake@3a1a5dddfc7fa625d9a698738334bf55655a861a
         with:
@@ -62,15 +62,19 @@ jobs:
           $dll = Get-ChildItem bin/CinematicSleep -Filter *.dll -Recurse | Select-Object -First 1
           if (!$dll) { throw 'Native experimental DLL missing' }
           $binary = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($dll.FullName))
-          if (!$binary.Contains('Experimental sleep view submitted') -or !$binary.Contains('experimentalCamera') -or $binary.Contains('Diagnostic only: read-only sleep probe')) {
+          if (!$binary.Contains('CinematicSleep-dev5-frame-camera-20261205') -or !$binary.Contains('Experimental sleep view submitted') -or !$binary.Contains('experimentalCamera') -or $binary.Contains('Diagnostic only: read-only sleep probe')) {
             throw 'Wrong DLL: the experimental camera implementation is missing.'
           }
           if (!(Test-Path bin/CinematicSleep/manifest.json)) { throw 'Manifest missing' }
           Copy-Item COPYING,COPYING.LESSER,NOTICE.txt bin/CinematicSleep/
           'EXPERIMENTAL CAMERA ONLY. Native rendering and multiplayer unverified. HUD unchanged. Disabled by default.' | Set-Content bin/CinematicSleep/EXPERIMENTAL_ONLY.txt
+          $hash = (Get-FileHash $dll.FullName -Algorithm SHA256).Hash
+          "build=CinematicSleep-dev5-frame-camera-20261205`ncommit=$env:GITHUB_SHA`nsha256=$hash" | Set-Content bin/CinematicSleep/BUILD_ID.txt
+          Get-ChildItem src,tests -Recurse -File | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize | Out-String -Width 300 | Set-Content bin/CinematicSleep/SOURCE_SHA256.txt
+          Copy-Item config/settings.json bin/CinematicSleep/settings.example.json
       - name: Experimental camera artifact (not a release)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: CinematicSleep-EXPERIMENTAL-camera-windows-x64
+          name: CinematicSleep-dev5-FRAME-CAMERA-windows-x64
           path: bin/CinematicSleep/
           if-no-files-found: error

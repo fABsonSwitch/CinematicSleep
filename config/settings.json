@@ -1,1 +1,11 @@
-{"enabled":false,"probeSleep":true}
+{
+  "enabled": false,
+  "probeSleep": true,
+  "experimentalCamera": false,
+  "radius": 35,
+  "height": 20,
+  "speed": 5,
+  "entry": 1,
+  "clockwise": true,
+  "targetOffset": 0
+}
