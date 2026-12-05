@@ -82,27 +82,47 @@ LL_TYPE_INSTANCE_HOOK(SleepOreView,ll::memory::HookPriority::Lowest,OreUI::Scene
  if(isBedScene(*this))return;
  origin(context,object);
 }
+// The SDK declares $ thunks for these virtual methods but does not export them
+// in its Windows import library. Resolve the original decorated engine symbols
+// at runtime instead. If any cannot be attached, install() rolls back the entire
+// presentation set and Native.cpp retains the Dev5 camera and vanilla controls.
 LL_TYPE_INSTANCE_HOOK(SleepOreInputEnabled,ll::memory::HookPriority::Lowest,OreUI::Scene,
- &OreUI::Scene::$isInputEnabled,bool){
+ "?isInputEnabled@Scene@OreUI@@QEBA_NXZ",bool){
  if(isBedScene(*this))return false;
  return origin();
 }
-#define CS_BED_INPUT(PREFIX,TYPE) \
-LL_TYPE_INSTANCE_HOOK(PREFIX##Press,ll::memory::HookPriority::Lowest,TYPE, \
- &TYPE::$handleButtonPress,void,uint button,::FocusImpact impact){ \
- if(!isBedScene(*this))origin(button,impact); } \
-LL_TYPE_INSTANCE_HOOK(PREFIX##Release,ll::memory::HookPriority::Lowest,TYPE, \
- &TYPE::$handleButtonRelease,void,uint button,::FocusImpact impact){ \
- if(!isBedScene(*this))origin(button,impact); } \
-LL_TYPE_INSTANCE_HOOK(PREFIX##Pointer,ll::memory::HookPriority::Lowest,TYPE, \
- &TYPE::$handlePointerPressed,void,bool pressed){ \
- if(!isBedScene(*this))origin(pressed); } \
-LL_TYPE_INSTANCE_HOOK(PREFIX##Raw,ll::memory::HookPriority::Lowest,TYPE, \
- &TYPE::$handleRawInputEvent,void,int id,::RawInputType kind,::ButtonState state,bool remap){ \
- if(!isBedScene(*this))origin(id,kind,state,remap); }
-CS_BED_INPUT(SleepLegacy,UIScene)
-CS_BED_INPUT(SleepOre,OreUI::Scene)
-#undef CS_BED_INPUT
+LL_TYPE_INSTANCE_HOOK(SleepLegacyPress,ll::memory::HookPriority::Lowest,UIScene,
+ "?handleButtonPress@UIScene@@QEAAXIW4FocusImpact@@@Z",void,uint button,::FocusImpact impact){
+ if(!isBedScene(*this))origin(button,impact);
+}
+LL_TYPE_INSTANCE_HOOK(SleepLegacyRelease,ll::memory::HookPriority::Lowest,UIScene,
+ "?handleButtonRelease@UIScene@@QEAAXIW4FocusImpact@@@Z",void,uint button,::FocusImpact impact){
+ if(!isBedScene(*this))origin(button,impact);
+}
+LL_TYPE_INSTANCE_HOOK(SleepLegacyPointer,ll::memory::HookPriority::Lowest,UIScene,
+ "?handlePointerPressed@UIScene@@QEAAX_N@Z",void,bool pressed){
+ if(!isBedScene(*this))origin(pressed);
+}
+LL_TYPE_INSTANCE_HOOK(SleepLegacyRaw,ll::memory::HookPriority::Lowest,UIScene,
+ "?handleRawInputEvent@UIScene@@QEAAXHW4RawInputType@@W4ButtonState@@_N@Z",void,int id,::RawInputType kind,::ButtonState state,bool remap){
+ if(!isBedScene(*this))origin(id,kind,state,remap);
+}
+LL_TYPE_INSTANCE_HOOK(SleepOrePress,ll::memory::HookPriority::Lowest,OreUI::Scene,
+ "?handleButtonPress@Scene@OreUI@@QEAAXIW4FocusImpact@@@Z",void,uint button,::FocusImpact impact){
+ if(!isBedScene(*this))origin(button,impact);
+}
+LL_TYPE_INSTANCE_HOOK(SleepOreRelease,ll::memory::HookPriority::Lowest,OreUI::Scene,
+ "?handleButtonRelease@Scene@OreUI@@QEAAXIW4FocusImpact@@@Z",void,uint button,::FocusImpact impact){
+ if(!isBedScene(*this))origin(button,impact);
+}
+LL_TYPE_INSTANCE_HOOK(SleepOrePointer,ll::memory::HookPriority::Lowest,OreUI::Scene,
+ "?handlePointerPressed@Scene@OreUI@@QEAAX_N@Z",void,bool pressed){
+ if(!isBedScene(*this))origin(pressed);
+}
+LL_TYPE_INSTANCE_HOOK(SleepOreRaw,ll::memory::HookPriority::Lowest,OreUI::Scene,
+ "?handleRawInputEvent@Scene@OreUI@@QEAAXHW4RawInputType@@W4ButtonState@@_N@Z",void,int id,::RawInputType kind,::ButtonState state,bool remap){
+ if(!isBedScene(*this))origin(id,kind,state,remap);
+}
 struct HookEntry{int(*attach)();bool(*detach)();bool installed=false;};
 template<class H> int attach(){return H::hook(true);}
 template<class H> bool detach(){return H::unhook(true);}
