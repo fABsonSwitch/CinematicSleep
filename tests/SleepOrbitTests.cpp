@@ -1,11 +1,14 @@
 #include "SleepOrbit.h"
+#include "SleepScreen.h"
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
 #include <cassert>
 #include <iostream>
 using namespace cs;
-int main(){Settings cfg;Pose p{{0,65,1},179,0,70};Vec bed{0,64,0};SleepOrbit host,guest;
+int main(){
+ for(auto screen:{"hud_screen","sleep_screen","in_bed_screen","bed.sleep_screen","custom_sleep_overlay","sleep_progress_screen",""})assert(sleepScreenAllows(screen));
+ for(auto screen:{"pause_screen","chat_screen","inventory_screen","settings_screen","loading_screen","custom_form","progress_screen"})assert(!sleepScreenAllows(screen));Settings cfg;Pose p{{0,65,1},179,0,70};Vec bed{0,64,0};SleepOrbit host,guest;
  assert(!host.frame(0,1,false,true,bed,p,cfg));assert(!guest.frame(0,2,false,true,bed,p,cfg));
  assert(host.frame(.01,1,true,true,bed,p,cfg));assert(!guest.frame(.01,2,false,true,bed,p,cfg));
  for(int i=1;i<=3600;++i)assert(host.frame(.01+i/60.,1,true,true,bed,p,cfg));
