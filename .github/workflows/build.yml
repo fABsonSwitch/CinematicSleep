@@ -1,10 +1,14 @@
+
 name: Cinematic Sleep validation
 on: [push, pull_request, workflow_dispatch]
+
 permissions:
   contents: read
+
 concurrency:
   group: cinematic-sleep-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
+
 jobs:
   portable:
     runs-on: ubuntu-latest
@@ -17,17 +21,46 @@ jobs:
             g++ -std=c++20 -O2 -pthread -Isrc tests/${t}Tests.cpp -o /tmp/${t}Tests
             /tmp/${t}Tests
           done
+
   windows-native-probe:
     needs: portable
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
       - uses: xmake-io/github-action-setup-xmake@3a1a5dddfc7fa625d9a698738334bf55655a861a
         with:
-          xmake-version: '3.1.1'
+          xmake-version: latest
+
+      - name: Setup LLVM 22
+        uses: ZhongRuoyu/setup-llvm@v0
+        with:
+          llvm-version: 22
+
+      - name: Verify compiler and refresh dependencies
+        shell: pwsh
+        run: |
+          clang-cl --version
+          xmake --version
+          xmake repo -u
+
       - run: xmake f -a x64 -m release -p windows --target_type=client --with_native_probe=y -y
-      - run: xmake build CinematicSleep -y
+
+      - run: xmake build CinematicSleep -v -y
+
+      - name: Print dependency errors
+        if: failure()
+        shell: pwsh
+        run: |
+          $cache = "$env:LOCALAPPDATA/.xmake/cache/packages"
+          if (Test-Path $cache) {
+            Get-ChildItem $cache -Recurse -Filter install.txt | ForEach-Object {
+              Write-Host $_.FullName
+              Get-Content $_.FullName -Tail 120
+            }
+          }
+
       - name: Verify diagnostic build
         shell: pwsh
         run: |
@@ -36,12 +69,14 @@ jobs:
           if (!(Test-Path bin/CinematicSleep/manifest.json)) { throw 'Manifest missing' }
           Copy-Item COPYING,COPYING.LESSER,NOTICE.txt bin/CinematicSleep/
           'DIAGNOSTIC ONLY. No cinematic camera or HUD override. Disabled by default.' | Set-Content bin/CinematicSleep/DIAGNOSTIC_ONLY.txt
+
       - name: Native diagnostic artifact (not a release)
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: CinematicSleep-DIAGNOSTIC-ONLY-windows-x64
           path: bin/CinematicSleep/
           if-no-files-found: error
+
   release-gate:
     needs: [portable, windows-native-probe]
     runs-on: ubuntu-latest
