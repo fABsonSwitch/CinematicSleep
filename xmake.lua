@@ -12,7 +12,7 @@ option("target_type")
 option_end()
 if has_config("with_native_probe") then
     add_repositories("levimc-repo https://github.com/LiteLDev/xmake-repo.git")
-    add_requires("levilamina 26.60.10", {configs = {target_type = "client"}})
+    add_requires("levilamina 26.60.13", {configs = {target_type = "client"}})
     add_requires("levibuildscript", "nlohmann_json v3.12.0")
     target("CinematicSleep")
         set_kind("shared")
