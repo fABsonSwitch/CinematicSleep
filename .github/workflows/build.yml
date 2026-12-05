@@ -47,7 +47,7 @@ jobs:
 
       - run: xmake f -a x64 -m release -p windows --target_type=client --with_native_probe=y -y
 
-      - run: xmake build CinematicSleep -v -y
+      - run: xmake build -v -y CinematicSleep
 
       - name: Print dependency errors
         if: failure()
