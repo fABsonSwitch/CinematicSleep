@@ -64,7 +64,7 @@ static bool versionOK(){
 struct LocalState {
  cs::SleepOrbit orbit; unsigned gen{}; std::uint64_t id{}; int dim{};
  LocalPlayer const* player{}; bool seen{},sleeping{},failed{},firstMatch{},moving{},denied{};
- unsigned missed{},attempts{}; bool viewReached{};
+ unsigned missed{},attempts{}; bool viewReached{}; double started{};
  void reset(){*this=LocalState{};}
 };
 thread_local LocalState state;
@@ -86,12 +86,12 @@ static cs::Pose readPose(CameraComponent& c){
 }
 // Only camera entities used by the local game's render path are visited, and only
 // during a sleep shot. Never visit world entities or alter the actual player.
-template<class F> static void visitCameras(ClientInstance& client,F&& fn){
+template<class F> static void visitCameras(ClientInstance& client,bool activeOnly,F&& fn){
  auto registry=client.getCameraRegistry();if(!registry)return;
  auto& game=registry->mGameCamera.get();
  if(game)if(auto* c=game->tryGetComponent<CameraComponent>().as_ptr())fn(*c);
  for(auto& entity:registry->mCameraEntities.get()){
-  if(!entity||(!entity->hasComponent<MinecraftCamera::ActiveCameraComponent>()&&
+  if(!entity||(activeOnly&&!entity->hasComponent<MinecraftCamera::ActiveCameraComponent>()&&
               !entity->hasComponent<MinecraftCamera::RenderCameraComponent>()))continue;
   if(auto* c=entity->tryGetComponent<CameraComponent>().as_ptr())fn(*c);
  }
@@ -120,23 +120,37 @@ struct FrameCameraScope {
   auto up=glm::cross(right,direction);
   orientation=glm::normalize(glm::quat_cast(glm::mat3{right,up,-direction}));
   matrix=glm::lookAtRH(position,position+direction,up);
-  bool overflow=false;
-  visitCameras(client,[&](CameraComponent& c){
-   for(std::size_t i=0;i<count;++i)if(previous[i].identity==&c)return;
-   if(count==previous.size()){overflow=true;return;}
-   previous[count++]={&c,c.mPosition.get(),c.mOrientation.get(),c.mSavedModelView->_m.get()};
+  return refresh(client);
+ }
+ bool refresh(ClientInstance& client){
+  bool overflow=false;std::size_t targets=0;
+  visitCameras(client,true,[&](CameraComponent& c){
+   ++targets;
+   Snapshot* saved=nullptr;
+   for(std::size_t i=0;i<count;++i)if(previous[i].identity==&c){saved=&previous[i];break;}
+   if(!saved){
+    if(count==previous.size()){overflow=true;return;}
+    saved=&previous[count++];*saved={&c,c.mPosition.get(),c.mOrientation.get(),c.mSavedModelView->_m.get()};
+   }else{
+    // Preserve intervening owner changes if vanilla has rebuilt the rig since this frame began.
+    if(c.mPosition.get()!=position)saved->position=c.mPosition.get();
+    if(c.mOrientation.get()!=orientation)saved->orientation=c.mOrientation.get();
+    if(c.mSavedModelView->_m.get()!=matrix)saved->matrix=c.mSavedModelView->_m.get();
+   }
    c.mPosition=position;c.mOrientation=orientation;c.mSavedModelView->_m=matrix;
   });
-  return count!=0&&!overflow;
+  return targets!=0&&!overflow;
  }
- ~FrameCameraScope() noexcept {
+ ~FrameCameraScope() noexcept {restore();}
+ void restore() noexcept {
   if(!count)return;
   try{
    auto client=ll::service::getClientInstance();
    if(!client||client->getLocalPlayer()!=player||!player->hasRuntimeID()||
       static_cast<std::uint64_t>(player->getRuntimeID().rawID)!=id||
       static_cast<int>(player->getDimensionId())!=dim)return;
-   visitCameras(*client,[&](CameraComponent& c){
+   // Include cameras that became inactive during the original render call.
+   visitCameras(*client,false,[&](CameraComponent& c){
     for(std::size_t i=0;i<count;++i)if(previous[i].identity==&c){
      auto& s=previous[i];
      if(c.mPosition.get()==position)c.mPosition=s.position;
@@ -146,12 +160,20 @@ struct FrameCameraScope {
     }
    });
   }catch(...){try{logger().warn("Render frame cleanup failed; native camera owner will rebuild its view.");}catch(...){}}
+  count=0;
  }
+};
+thread_local FrameCameraScope* activeScope=nullptr;
+thread_local bool frameInProgress=false;
+struct FrameGuard {
+ FrameGuard(){frameInProgress=true;}
+ ~FrameGuard(){submitted.reset();activeScope=nullptr;frameInProgress=false;}
 };
 LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
  &GameRenderer::renderCurrentFrame,void,float partialTick){
- if(!enabled.load(std::memory_order_acquire)||!experiment.load()) {origin(partialTick);return;}
+ if(!enabled.load(std::memory_order_acquire)||!experiment.load()||frameInProgress) {origin(partialTick);return;}
  std::optional<FrameCameraScope> scope;
+ FrameGuard guard;
  submitted.reset();state.viewReached=false;
  try{
   auto client=ll::service::getClientInstance();auto* p=client?client->getLocalPlayer():nullptr;
@@ -161,11 +183,11 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
    if(state.gen!=gen||state.player!=p||state.id!=id||state.dim!=dim){state.reset();state.gen=gen;state.player=p;state.id=id;state.dim=dim;}
    bool sleeping=p->isSleeping();
    if(!state.seen||state.sleeping!=sleeping){
-    state.seen=true;state.sleeping=sleeping;state.failed=false;state.firstMatch=false;state.moving=false;state.denied=false;state.missed=0;state.attempts=0;
+    state.seen=true;state.sleeping=sleeping;state.failed=false;state.firstMatch=false;state.moving=false;state.denied=false;state.missed=0;state.attempts=0;state.started=0;
     if(probeSleep)logger().info("Frame sleep state: sleeping={} dimension={}",sleeping,dim);
    }
    auto* camera=gameCamera(*client);
-   if(!camera){state.orbit.cancel();if(sleeping&&!state.failed){state.failed=true;logger().warn("Game camera component unavailable; skipping sleep shot.");}}
+   if(!camera){if(sleeping)state.orbit.cancel();else state.orbit.reset();if(sleeping&&!state.failed){state.failed=true;logger().warn("Game camera component unavailable; skipping sleep shot.");}}
    else{
     auto pos=p->getPosition();bool allowed=!state.failed;
     if(sleeping&&allowed){
@@ -177,21 +199,21 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
     if(pose){
      scope.emplace(p,id,dim);
      if(!scope->apply(*client,*pose)){scope.reset();state.failed=true;state.orbit.cancel();logger().warn("No safe camera component target; sleep shot cancelled.");}
-     else {submitted=pose;++state.attempts;if(state.attempts==1)logger().info("Experimental sleep view submitted to early camera components.");}
+     else {submitted=pose;activeScope=&*scope;++state.attempts;if(state.attempts==1){state.started=now();logger().info("Experimental sleep view submitted to early camera components.");}}
     }
    }
   }
- }catch(...){scope.reset();submitted.reset();state.orbit.cancel();if(!state.failed){state.failed=true;logger().warn("Early camera application failed; vanilla retained.");}}
+ }catch(...){activeScope=nullptr;scope.reset();submitted.reset();state.orbit.cancel();if(!state.failed){state.failed=true;logger().warn("Early camera application failed; vanilla retained.");}}
  // A single call to the original renderer. Scope persists through this whole frame.
  origin(partialTick);
- if(submitted&&!state.viewReached&&state.attempts==30)logger().warn("Early camera pose applied, but final view hook has not observed it.");
- submitted.reset();scope.reset();
+ if(submitted&&!state.viewReached&&now()-state.started>1.5&&!state.moving){state.failed=true;state.orbit.cancel();logger().warn("Final view hook did not observe the orbit; returning to vanilla.");}
+ submitted.reset();activeScope=nullptr;scope.reset();
 }
 // Check the returned view, rather than rewriting matrices late (which can drop geometry).
 LL_TYPE_INSTANCE_HOOK(SleepView,ll::memory::HookPriority::Lowest,LevelRendererPlayer,
  ll::memory::unchecked(&LevelRendererPlayer::createViewRenderObject),::ViewRenderObject*,::ViewRenderObject* renderObject,::ScreenContext& screenContext,::SubClientId clientSubId){
  auto* result=origin(renderObject,screenContext,clientSubId);
- if(!submitted||!result||!enabled.load()||!state.player||mClientInstance.getLocalPlayer()!=state.player)return result;
+ if(!submitted||!result||!enabled.load()||!state.player||state.viewReached||mClientInstance.getLocalPlayer()!=state.player)return result;
  try{
   state.viewReached=true;
   auto actual=result->mViewData.get().mCameraPos.get();auto expected=submitted->eye;
@@ -202,7 +224,7 @@ LL_TYPE_INSTANCE_HOOK(SleepView,ll::memory::HookPriority::Lowest,LevelRendererPl
    if(!state.firstMatch){state.firstMatch=true;logger().info("Final view matched camera sample; visual verification required.");}
    auto pos=state.player->getPosition();
    if(!state.moving&&std::hypot(expected.x-pos.x,expected.z-pos.z)>10.){state.moving=true;logger().info("Aerial displacement reached final view: ({},{},{}).",actual.x,actual.y,actual.z);}
-  }else if(++state.missed==15){
+  }else if(++state.missed>=15&&now()-state.started>1.25&&!state.failed){
    state.failed=true;state.orbit.cancel();
    logger().warn("Renderer rejected repeated orbit samples: requested=({},{},{}) actual=({},{},{}); vanilla retained next frame.",expected.x,expected.y,expected.z,actual.x,actual.y,actual.z);
   }
@@ -212,6 +234,17 @@ LL_TYPE_INSTANCE_HOOK(SleepView,ll::memory::HookPriority::Lowest,LevelRendererPl
 // Keep the sleep-observation path already validated in the previous in-game test.
 LL_TYPE_INSTANCE_HOOK(SleepObserver,ll::memory::HookPriority::Normal,LevelRendererPlayer,
  &LevelRendererPlayer::setupCamera,void,mce::Camera& camera,float alpha){
+ // Refresh before vanilla builds the view, not after its matrices/culling are calculated.
+ if(activeScope&&submitted&&enabled.load()){
+  try{
+   auto client=ll::service::getClientInstance();
+   if(client&&mClientInstance.getLocalPlayer()==state.player&&client->getLocalPlayer()==state.player){
+    if(!activeScope->refresh(*client))throw std::runtime_error("camera target changed");
+   }
+  }catch(...){
+   activeScope->restore();activeScope=nullptr;submitted.reset();state.failed=true;state.orbit.cancel();
+  }
+ }
  origin(camera,alpha);
  if(!enabled.load()||!probeSleep.load())return;
  struct Observation{unsigned gen{};std::uint64_t id{};int dim{},perspective{};bool seen{},sleeping{};};
