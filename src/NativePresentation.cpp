@@ -4,6 +4,7 @@
 #include "PresentationFrame.h"
 #include "SleepScreen.h"
 #include "ll/api/memory/Hook.h"
+#include "ll/api/memory/Symbol.h"
 #include "ll/api/service/TargetedBedrock.h"
 #include "mc/client/game/ClientInstance.h"
 #include "mc/client/game/IClientInstance.h"
@@ -87,40 +88,40 @@ LL_TYPE_INSTANCE_HOOK(SleepOreView,ll::memory::HookPriority::Lowest,OreUI::Scene
 // at runtime instead. If any cannot be attached, install() rolls back the entire
 // presentation set and Native.cpp retains the Dev5 camera and vanilla controls.
 LL_TYPE_INSTANCE_HOOK(SleepOreInputEnabled,ll::memory::HookPriority::Lowest,OreUI::Scene,
- "?isInputEnabled@Scene@OreUI@@QEBA_NXZ",bool){
+ ::ll::memory::SymbolView{"?isInputEnabled@Scene@OreUI@@UEBA_NXZ"},bool){
  if(isBedScene(*this))return false;
  return origin();
 }
 LL_TYPE_INSTANCE_HOOK(SleepLegacyPress,ll::memory::HookPriority::Lowest,UIScene,
- "?handleButtonPress@UIScene@@QEAAXIW4FocusImpact@@@Z",void,uint button,::FocusImpact impact){
+ ::ll::memory::SymbolView{"?handleButtonPress@UIScene@@UEAAXIW4FocusImpact@@@Z"},void,uint button,::FocusImpact impact){
  if(!isBedScene(*this))origin(button,impact);
 }
 LL_TYPE_INSTANCE_HOOK(SleepLegacyRelease,ll::memory::HookPriority::Lowest,UIScene,
- "?handleButtonRelease@UIScene@@QEAAXIW4FocusImpact@@@Z",void,uint button,::FocusImpact impact){
+ ::ll::memory::SymbolView{"?handleButtonRelease@UIScene@@UEAAXIW4FocusImpact@@@Z"},void,uint button,::FocusImpact impact){
  if(!isBedScene(*this))origin(button,impact);
 }
 LL_TYPE_INSTANCE_HOOK(SleepLegacyPointer,ll::memory::HookPriority::Lowest,UIScene,
- "?handlePointerPressed@UIScene@@QEAAX_N@Z",void,bool pressed){
+ ::ll::memory::SymbolView{"?handlePointerPressed@UIScene@@UEAAX_N@Z"},void,bool pressed){
  if(!isBedScene(*this))origin(pressed);
 }
 LL_TYPE_INSTANCE_HOOK(SleepLegacyRaw,ll::memory::HookPriority::Lowest,UIScene,
- "?handleRawInputEvent@UIScene@@QEAAXHW4RawInputType@@W4ButtonState@@_N@Z",void,int id,::RawInputType kind,::ButtonState state,bool remap){
+ ::ll::memory::SymbolView{"?handleRawInputEvent@UIScene@@UEAAXHW4RawInputType@@W4ButtonState@@_N@Z"},void,int id,::RawInputType kind,::ButtonState state,bool remap){
  if(!isBedScene(*this))origin(id,kind,state,remap);
 }
 LL_TYPE_INSTANCE_HOOK(SleepOrePress,ll::memory::HookPriority::Lowest,OreUI::Scene,
- "?handleButtonPress@Scene@OreUI@@QEAAXIW4FocusImpact@@@Z",void,uint button,::FocusImpact impact){
+ ::ll::memory::SymbolView{"?handleButtonPress@Scene@OreUI@@UEAAXIW4FocusImpact@@@Z"},void,uint button,::FocusImpact impact){
  if(!isBedScene(*this))origin(button,impact);
 }
 LL_TYPE_INSTANCE_HOOK(SleepOreRelease,ll::memory::HookPriority::Lowest,OreUI::Scene,
- "?handleButtonRelease@Scene@OreUI@@QEAAXIW4FocusImpact@@@Z",void,uint button,::FocusImpact impact){
+ ::ll::memory::SymbolView{"?handleButtonRelease@Scene@OreUI@@UEAAXIW4FocusImpact@@@Z"},void,uint button,::FocusImpact impact){
  if(!isBedScene(*this))origin(button,impact);
 }
 LL_TYPE_INSTANCE_HOOK(SleepOrePointer,ll::memory::HookPriority::Lowest,OreUI::Scene,
- "?handlePointerPressed@Scene@OreUI@@QEAAX_N@Z",void,bool pressed){
+ ::ll::memory::SymbolView{"?handlePointerPressed@Scene@OreUI@@UEAAX_N@Z"},void,bool pressed){
  if(!isBedScene(*this))origin(pressed);
 }
 LL_TYPE_INSTANCE_HOOK(SleepOreRaw,ll::memory::HookPriority::Lowest,OreUI::Scene,
- "?handleRawInputEvent@Scene@OreUI@@QEAAXHW4RawInputType@@W4ButtonState@@_N@Z",void,int id,::RawInputType kind,::ButtonState state,bool remap){
+ ::ll::memory::SymbolView{"?handleRawInputEvent@Scene@OreUI@@UEAAXHW4RawInputType@@W4ButtonState@@_N@Z"},void,int id,::RawInputType kind,::ButtonState state,bool remap){
  if(!isBedScene(*this))origin(id,kind,state,remap);
 }
 struct HookEntry{int(*attach)();bool(*detach)();bool installed=false;};
@@ -140,9 +141,33 @@ bool uninstall() noexcept {
  }
  return ok;
 }
+// Do not detour folded/aliased input routines or a missing symbol: a shared
+// engine function can have unrelated callers. Validate before any hook installs.
+static bool inputTargetsAvailable() {
+ constexpr std::array symbols={
+  ::ll::memory::SymbolView{"?isInputEnabled@Scene@OreUI@@UEBA_NXZ"},
+  ::ll::memory::SymbolView{"?handleButtonPress@UIScene@@UEAAXIW4FocusImpact@@@Z"},
+  ::ll::memory::SymbolView{"?handleButtonRelease@UIScene@@UEAAXIW4FocusImpact@@@Z"},
+  ::ll::memory::SymbolView{"?handlePointerPressed@UIScene@@UEAAX_N@Z"},
+  ::ll::memory::SymbolView{"?handleRawInputEvent@UIScene@@UEAAXHW4RawInputType@@W4ButtonState@@_N@Z"},
+  ::ll::memory::SymbolView{"?handleButtonPress@Scene@OreUI@@UEAAXIW4FocusImpact@@@Z"},
+  ::ll::memory::SymbolView{"?handleButtonRelease@Scene@OreUI@@UEAAXIW4FocusImpact@@@Z"},
+  ::ll::memory::SymbolView{"?handlePointerPressed@Scene@OreUI@@UEAAX_N@Z"},
+  ::ll::memory::SymbolView{"?handleRawInputEvent@Scene@OreUI@@UEAAXHW4RawInputType@@W4ButtonState@@_N@Z"}
+ };
+ std::array<void*,symbols.size()> addresses{};
+ for(std::size_t i=0;i<symbols.size();++i){
+  auto* target=symbols[i].resolve();
+  if(!target)return false;
+  for(std::size_t j=0;j<i;++j)if(addresses[j]==target)return false;
+  addresses[i]=target;
+ }
+ return true;
+}
 bool install() noexcept {
  if(ready.load())return true;
  try{
+  if(!inputTargetsAvailable())return false;
   for(auto& e:entries){if(e.installed)continue;if(e.attach()!=0){uninstall();return false;}e.installed=true;}
   ready=true;return true;
  }catch(...){uninstall();return false;}
