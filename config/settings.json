@@ -7,5 +7,6 @@
   "speed": 5,
   "entry": 1,
   "clockwise": true,
-  "targetOffset": 0
+  "targetOffset": 0,
+  "cinematicPresentation": true
 }

@@ -24,10 +24,10 @@ if has_config("with_native_probe") then
         add_cxflags("/utf-8", "/EHa")
         add_syslinks("version", "user32")
         add_packages("levilamina", "nlohmann_json")
-        add_files("src/Native.cpp", "src/MemoryOperators.cpp")
+        add_files("src/Native.cpp", "src/NativePresentation.cpp", "src/MemoryOperators.cpp")
         add_includedirs("src")
 end
-for _, name in ipairs({"Orbit", "Presentation", "SleepOrbit"}) do
+for _, name in ipairs({"Orbit", "Presentation", "SleepOrbit", "PresentationFrame"}) do
     target(name .. "Tests")
         set_kind("binary")
         set_languages("c++20")

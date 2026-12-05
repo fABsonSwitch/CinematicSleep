@@ -2,6 +2,7 @@
 // Playback 0.4.3 used to identify renderer hook/field names; independent implementation.
 #include "SleepOrbit.h"
 #include "SleepScreen.h"
+#include "NativePresentation.h"
 #include "mc/client/renderer/game/GameRenderer.h"
 #include "mc/deps/ecs/gamerefs_entity/GameRefsEntity.h"
 #include "mc/deps/minecraft_camera/CameraRegistry.h"
@@ -41,9 +42,11 @@
 #pragma comment(lib,"version.lib")
 namespace cs_native {
 std::atomic<bool> enabled=false, probeSleep=true, experiment=false;
-constexpr char BuildId[]="CinematicSleep-dev5-frame-camera-20261205";
+constexpr char BuildId[]="CinematicSleep-dev6-presentation-20261205";
 cs::Settings settings{}; // configured before installing hooks; never changed while enabled
 std::atomic<unsigned> generation{0};
+static std::atomic_uint32_t presentationSerial{0};
+static thread_local std::uint32_t frameSerial=0;
 static auto& logger(){return ll::mod::NativeMod::current()->getLogger();}
 static double now(){return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();}
 static bool versionOK(){
@@ -166,8 +169,9 @@ struct FrameCameraScope {
 thread_local FrameCameraScope* activeScope=nullptr;
 thread_local bool frameInProgress=false;
 struct FrameGuard {
+ bool completed=false;
  FrameGuard(){frameInProgress=true;}
- ~FrameGuard(){submitted.reset();activeScope=nullptr;frameInProgress=false;}
+ ~FrameGuard(){if(!completed)cs_native_presentation::clear();submitted.reset();activeScope=nullptr;frameInProgress=false;}
 };
 LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
  &GameRenderer::renderCurrentFrame,void,float partialTick){
@@ -175,6 +179,7 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
  std::optional<FrameCameraScope> scope;
  FrameGuard guard;
  submitted.reset();state.viewReached=false;
+ frameSerial=++presentationSerial;if(!frameSerial)frameSerial=++presentationSerial;
  try{
   auto client=ll::service::getClientInstance();auto* p=client?client->getLocalPlayer():nullptr;
   if(!p||!p->isAlive()||!p->hasRuntimeID()){state.reset();}
@@ -199,15 +204,17 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
     if(pose){
      scope.emplace(p,id,dim);
      if(!scope->apply(*client,*pose)){scope.reset();state.failed=true;state.orbit.cancel();logger().warn("No safe camera component target; sleep shot cancelled.");}
-     else {submitted=pose;activeScope=&*scope;++state.attempts;if(state.attempts==1){state.started=now();logger().info("Experimental sleep view submitted to early camera components.");}}
+     else {submitted=pose;activeScope=&*scope;if(state.firstMatch)cs_native_presentation::publish(frameSerial);++state.attempts;if(state.attempts==1){state.started=now();logger().info("Experimental sleep view submitted to early camera components.");}}
     }
    }
   }
  }catch(...){activeScope=nullptr;scope.reset();submitted.reset();state.orbit.cancel();if(!state.failed){state.failed=true;logger().warn("Early camera application failed; vanilla retained.");}}
+ if(!submitted||state.failed)cs_native_presentation::clear();
  // A single call to the original renderer. Scope persists through this whole frame.
  origin(partialTick);
  if(submitted&&!state.viewReached&&now()-state.started>1.5&&!state.moving){state.failed=true;state.orbit.cancel();logger().warn("Final view hook did not observe the orbit; returning to vanilla.");}
- submitted.reset();activeScope=nullptr;scope.reset();
+ if(!submitted||state.failed)cs_native_presentation::clear();
+ submitted.reset();activeScope=nullptr;scope.reset();guard.completed=true;
 }
 // Check the returned view, rather than rewriting matrices late (which can drop geometry).
 LL_TYPE_INSTANCE_HOOK(SleepView,ll::memory::HookPriority::Lowest,LevelRendererPlayer,
@@ -221,14 +228,18 @@ LL_TYPE_INSTANCE_HOOK(SleepView,ll::memory::HookPriority::Lowest,LevelRendererPl
              std::abs(actual.x-expected.x)<.25&&std::abs(actual.y-expected.y)<.25&&std::abs(actual.z-expected.z)<.25;
   if(match){
    state.missed=0;
+   cs_native_presentation::publish(frameSerial);
    if(!state.firstMatch){state.firstMatch=true;logger().info("Final view matched camera sample; visual verification required.");}
    auto pos=state.player->getPosition();
    if(!state.moving&&std::hypot(expected.x-pos.x,expected.z-pos.z)>10.){state.moving=true;logger().info("Aerial displacement reached final view: ({},{},{}).",actual.x,actual.y,actual.z);}
-  }else if(++state.missed>=15&&now()-state.started>1.25&&!state.failed){
+  }else {
+   cs_native_presentation::clear();
+   if(++state.missed>=15&&now()-state.started>1.25&&!state.failed){
    state.failed=true;state.orbit.cancel();
    logger().warn("Renderer rejected repeated orbit samples: requested=({},{},{}) actual=({},{},{}); vanilla retained next frame.",expected.x,expected.y,expected.z,actual.x,actual.y,actual.z);
+   }
   }
- }catch(...){state.failed=true;state.orbit.cancel();}
+ }catch(...){cs_native_presentation::clear();state.failed=true;state.orbit.cancel();}
  return result;
 }
 // Keep the sleep-observation path already validated in the previous in-game test.
@@ -242,7 +253,7 @@ LL_TYPE_INSTANCE_HOOK(SleepObserver,ll::memory::HookPriority::Normal,LevelRender
     if(!activeScope->refresh(*client))throw std::runtime_error("camera target changed");
    }
   }catch(...){
-   activeScope->restore();activeScope=nullptr;submitted.reset();state.failed=true;state.orbit.cancel();
+   cs_native_presentation::clear();activeScope->restore();activeScope=nullptr;submitted.reset();state.failed=true;state.orbit.cancel();
   }
  }
  origin(camera,alpha);
@@ -258,13 +269,13 @@ LL_TYPE_INSTANCE_HOOK(SleepObserver,ll::memory::HookPriority::Normal,LevelRender
  }catch(...){obs={};}
 }
 class Mod{
- ll::mod::NativeMod& mod=*ll::mod::NativeMod::current();bool configured=false,frameInstalled=false,viewInstalled=false,observerInstalled=false;
+ ll::mod::NativeMod& mod=*ll::mod::NativeMod::current();bool configured=false,frameInstalled=false,viewInstalled=false,observerInstalled=false,presentationRequested=true;
 public:
  static Mod& instance(){static Mod m;return m;}
  bool load(){mod.getLogger().info("Build identity: {}",BuildId);try{auto path=mod.getConfigDir()/"settings.json";if(std::filesystem::exists(path)){
-  std::ifstream in(path);auto j=nlohmann::json::parse(in);configured=j.value("enabled",false);probeSleep=j.value("probeSleep",true);experiment=j.value("experimentalCamera",false);
+  std::ifstream in(path);auto j=nlohmann::json::parse(in);configured=j.value("enabled",false);probeSleep=j.value("probeSleep",true);experiment=j.value("experimentalCamera",false);presentationRequested=j.value("cinematicPresentation",true);
   settings.radius=j.value("radius",35.);settings.height=j.value("height",20.);settings.speed=j.value("speed",5.);settings.entry=j.value("entry",1.);settings.clockwise=j.value("clockwise",true);settings.targetOffset=j.value("targetOffset",0.);settings.normalize();
- }else{std::filesystem::create_directories(path.parent_path());std::ofstream out(path);out<<nlohmann::json{{"enabled",false},{"probeSleep",true},{"experimentalCamera",false}}.dump(2);}
+ }else{std::filesystem::create_directories(path.parent_path());std::ofstream out(path);out<<nlohmann::json{{"enabled",false},{"probeSleep",true},{"experimentalCamera",false},{"cinematicPresentation",true}}.dump(2);}
  mod.getLogger().info("Settings: path={} enabled={} probeSleep={} experimentalCamera={}",path.string(),configured,probeSleep.load(),experiment.load());
  }catch(...){configured=false;mod.getLogger().warn("Invalid settings; hooks disabled. Existing config preserved.");}return true;}
  bool enable(){if(!configured){mod.getLogger().info("Cinematic Sleep disabled in settings.");return true;}try{
@@ -274,10 +285,15 @@ public:
    if(SleepView::hook(true)!=0){disable();mod.getLogger().error("Final view hook unavailable; disabled.");return true;}viewInstalled=true;
    if(SleepFrame::hook(true)!=0){disable();mod.getLogger().error("Frame camera hook unavailable; disabled.");return true;}frameInstalled=true;
   }
+  if(experiment.load()&&presentationRequested){
+   cs_native_presentation::setRequested(true);
+   if(!cs_native_presentation::install()){cs_native_presentation::setRequested(false);mod.getLogger().warn("Presentation hooks unavailable; Dev5 camera retained with normal UI.");}
+   else mod.getLogger().info("Cinematic presentation hooks installed; live sleep UI verification required.");
+  }
   generation.fetch_add(1);enabled=true;
-  mod.getLogger().warn("Experimental camera build: camera={} (HUD unchanged; no companion integrations).",experiment.load());return true;
+  mod.getLogger().warn("Experimental camera build: camera={} presentationRequested={}",experiment.load(),presentationRequested);return true;
  }catch(...){disable();return false;}}
- bool disable(){enabled=false;generation.fetch_add(1);bool ok=true;
+ bool disable(){enabled=false;generation.fetch_add(1);cs_native_presentation::setRequested(false);bool ok=cs_native_presentation::uninstall();
   if(frameInstalled){if(SleepFrame::unhook(true))frameInstalled=false;else ok=false;}
   if(viewInstalled){if(SleepView::unhook(true))viewInstalled=false;else ok=false;}
   if(observerInstalled){if(SleepObserver::unhook(true))observerInstalled=false;else ok=false;}
