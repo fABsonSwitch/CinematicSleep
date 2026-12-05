@@ -6,4 +6,6 @@ bool uninstall() noexcept;
 void setRequested(bool on) noexcept;
 void publish(std::uint32_t serial) noexcept;
 void clear() noexcept;
+void resetSession() noexcept;
+std::uint32_t cameraActive() noexcept;
 }

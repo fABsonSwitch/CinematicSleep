@@ -3,6 +3,9 @@
 #include "SleepOrbit.h"
 #include "SleepScreen.h"
 #include "NativePresentation.h"
+#include "PresentationFrame.h"
+#include "mc/deps/ecs/gamerefs_entity/EntityContext.h"
+#include "mc/deps/minecraft_camera/components/CameraFadeEffectComponent.h"
 #include "mc/client/renderer/game/GameRenderer.h"
 #include "mc/deps/ecs/gamerefs_entity/GameRefsEntity.h"
 #include "mc/deps/minecraft_camera/CameraRegistry.h"
@@ -42,7 +45,7 @@
 #pragma comment(lib,"version.lib")
 namespace cs_native {
 std::atomic<bool> enabled=false, probeSleep=true, experiment=false;
-constexpr char BuildId[]="CinematicSleep-dev6-presentation-20261205";
+constexpr char BuildId[]="CinematicSleep-dev7-seamless-20261205";
 cs::Settings settings{}; // configured before installing hooks; never changed while enabled
 std::atomic<unsigned> generation{0};
 static std::atomic_uint32_t presentationSerial{0};
@@ -67,7 +70,7 @@ static bool versionOK(){
 struct LocalState {
  cs::SleepOrbit orbit; unsigned gen{}; std::uint64_t id{}; int dim{};
  LocalPlayer const* player{}; bool seen{},sleeping{},failed{},firstMatch{},moving{},denied{};
- unsigned missed{},attempts{}; bool viewReached{}; double started{};
+ unsigned missed{},attempts{}; bool viewReached{},fadeObserved{},fadeMissLogged{}; double started{};
  void reset(){*this=LocalState{};}
 };
 thread_local LocalState state;
@@ -166,12 +169,73 @@ struct FrameCameraScope {
   count=0;
  }
 };
+// Stock camera fade is a registry context singleton, distinct from the bed UI
+// background. Never modify keyframes, sleep timers, player state or gamma.
+// Read the camera registry first, then the local player registry if distinct.
+using FadeComponent=MinecraftCamera::CameraFadeEffectComponent;
+template<class Registry> static FadeComponent* contextFade(Registry& registry){
+ if constexpr(requires{registry.ctx().template find<FadeComponent>();})
+  return registry.ctx().template find<FadeComponent>();
+ else return nullptr;
+}
+static FadeComponent* sleepFade(ClientInstance& client,LocalPlayer& player){
+ if(auto registry=client.getCameraRegistry()){
+  auto& game=registry->mGameCamera.get();
+  if(game)if(auto* fade=contextFade(game->getRegistry()))return fade;
+ }
+ return contextFade(player.getEntityContext().getRegistry());
+}
+class FrameSleepFade {
+ LocalPlayer* owner{};FadeComponent* identity{};float alpha{},elapsed{};
+ std::uint64_t id{};int dim{};
+public:
+ FrameSleepFade()=default;
+ FrameSleepFade(FrameSleepFade const&)=delete;
+ FrameSleepFade& operator=(FrameSleepFade const&)=delete;
+ bool apply(){
+  if(identity||!cs_native_presentation::cameraActive())return identity!=nullptr;
+  auto client=ll::service::getClientInstance();auto* p=client?client->getLocalPlayer():nullptr;
+  if(!p||p!=state.player||!p->isSleeping()||!p->hasRuntimeID())return false;
+  auto* c=sleepFade(*client,*p);if(!c)return false;
+  auto color=c->mColor.get();float a=c->mFadeAnimation->mCurrentValue;
+  if(!cs::stockSleepFade(static_cast<bool>(c->mPlayerWasSleeping),color.r,color.g,color.b,a))return false;
+  owner=p;identity=c;id=state.id;dim=state.dim;alpha=a;elapsed=c->mFadeAnimation->mElapsedTime;
+  c->mFadeAnimation->mCurrentValue=0.f;
+  return true;
+ }
+ ~FrameSleepFade() noexcept {restore();}
+ void restore() noexcept {
+  if(!identity)return;
+  auto* expected=identity;identity=nullptr;
+  try{
+   auto client=ll::service::getClientInstance();auto* p=client?client->getLocalPlayer():nullptr;
+   if(!p||p!=owner||!p->hasRuntimeID()||static_cast<std::uint64_t>(p->getRuntimeID().rawID)!=id||
+      static_cast<int>(p->getDimensionId())!=dim)return;
+   auto* c=sleepFade(*client,*p);if(c!=expected)return;
+   auto color=c->mColor.get();
+   if(cs::restoreSleepFade(static_cast<bool>(c->mPlayerWasSleeping),color.r,color.g,color.b,alpha,
+       static_cast<float>(c->mFadeAnimation->mCurrentValue),elapsed,static_cast<float>(c->mFadeAnimation->mElapsedTime)))
+    c->mFadeAnimation->mCurrentValue=alpha;
+  }catch(...){}
+ }
+};
+thread_local FrameSleepFade* activeFade=nullptr;
+static void suppressSleepFade() noexcept {
+ if(!activeFade)return;
+ try{
+  if(activeFade->apply()){
+   if(!state.fadeObserved){state.fadeObserved=true;logger().info("Dev7 stock sleep camera fade suppressed for render.");}
+  }else if(!state.fadeObserved&&!state.fadeMissLogged&&state.started>0&&now()-state.started>2.0){
+   state.fadeMissLogged=true;logger().warn("Dev7 stock fade component/tint not found; native fade retained.");
+  }
+ }catch(...){if(!state.fadeMissLogged){state.fadeMissLogged=true;try{logger().warn("Dev7 fade unavailable; camera retained.");}catch(...){}}}
+}
 thread_local FrameCameraScope* activeScope=nullptr;
 thread_local bool frameInProgress=false;
 struct FrameGuard {
  bool completed=false;
  FrameGuard(){frameInProgress=true;}
- ~FrameGuard(){if(!completed)cs_native_presentation::clear();submitted.reset();activeScope=nullptr;frameInProgress=false;}
+ ~FrameGuard(){if(!completed)cs_native_presentation::clear();submitted.reset();activeScope=nullptr;activeFade=nullptr;frameInProgress=false;}
 };
 LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
  &GameRenderer::renderCurrentFrame,void,float partialTick){
@@ -182,13 +246,13 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
  frameSerial=++presentationSerial;if(!frameSerial)frameSerial=++presentationSerial;
  try{
   auto client=ll::service::getClientInstance();auto* p=client?client->getLocalPlayer():nullptr;
-  if(!p||!p->isAlive()||!p->hasRuntimeID()){state.reset();}
+  if(!p||!p->isAlive()||!p->hasRuntimeID()){state.reset();cs_native_presentation::resetSession();}
   else{
    auto id=static_cast<std::uint64_t>(p->getRuntimeID().rawID);auto dim=static_cast<int>(p->getDimensionId());auto gen=generation.load();
-   if(state.gen!=gen||state.player!=p||state.id!=id||state.dim!=dim){state.reset();state.gen=gen;state.player=p;state.id=id;state.dim=dim;}
+   if(state.gen!=gen||state.player!=p||state.id!=id||state.dim!=dim){state.reset();cs_native_presentation::resetSession();state.gen=gen;state.player=p;state.id=id;state.dim=dim;}
    bool sleeping=p->isSleeping();
    if(!state.seen||state.sleeping!=sleeping){
-    state.seen=true;state.sleeping=sleeping;state.failed=false;state.firstMatch=false;state.moving=false;state.denied=false;state.missed=0;state.attempts=0;state.started=0;
+    cs_native_presentation::resetSession();state.fadeObserved=false;state.fadeMissLogged=false;state.seen=true;state.sleeping=sleeping;state.failed=false;state.firstMatch=false;state.moving=false;state.denied=false;state.missed=0;state.attempts=0;state.started=0;
     if(probeSleep)logger().info("Frame sleep state: sleeping={} dimension={}",sleeping,dim);
    }
    auto* camera=gameCamera(*client);
@@ -210,8 +274,14 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
   }
  }catch(...){activeScope=nullptr;scope.reset();submitted.reset();state.orbit.cancel();if(!state.failed){state.failed=true;logger().warn("Early camera application failed; vanilla retained.");}}
  if(!submitted||state.failed)cs_native_presentation::clear();
- // A single call to the original renderer. Scope persists through this whole frame.
- origin(partialTick);
+ // A single original render call. Fade scope is independent of camera ownership
+ // and restores on every exit; it never changes the underlying sleep animation.
+ {
+  FrameSleepFade fade;activeFade=&fade;
+  if(submitted&&state.firstMatch&&!state.failed)suppressSleepFade();
+  origin(partialTick);
+  activeFade=nullptr;
+ }
  if(submitted&&!state.viewReached&&now()-state.started>1.5&&!state.moving){state.failed=true;state.orbit.cancel();logger().warn("Final view hook did not observe the orbit; returning to vanilla.");}
  if(!submitted||state.failed)cs_native_presentation::clear();
  submitted.reset();activeScope=nullptr;scope.reset();guard.completed=true;
@@ -229,10 +299,12 @@ LL_TYPE_INSTANCE_HOOK(SleepView,ll::memory::HookPriority::Lowest,LevelRendererPl
   if(match){
    state.missed=0;
    cs_native_presentation::publish(frameSerial);
+   suppressSleepFade();
    if(!state.firstMatch){state.firstMatch=true;logger().info("Final view matched camera sample; visual verification required.");}
    auto pos=state.player->getPosition();
    if(!state.moving&&std::hypot(expected.x-pos.x,expected.z-pos.z)>10.){state.moving=true;logger().info("Aerial displacement reached final view: ({},{},{}).",actual.x,actual.y,actual.z);}
   }else {
+   if(activeFade)activeFade->restore();
    cs_native_presentation::clear();
    if(++state.missed>=15&&now()-state.started>1.25&&!state.failed){
    state.failed=true;state.orbit.cancel();
@@ -287,7 +359,7 @@ public:
   }
   if(experiment.load()&&presentationRequested){
    cs_native_presentation::setRequested(true);
-   if(!cs_native_presentation::install()){cs_native_presentation::setRequested(false);mod.getLogger().warn("Presentation hooks unavailable; Dev5 camera retained with normal UI.");}
+   if(!cs_native_presentation::install()){mod.getLogger().warn("Dev7 bed UI guards unavailable; vanilla UI retained. Camera-state ABI and scoped fade remain independent.");}
    else mod.getLogger().info("Cinematic presentation hooks installed; live sleep UI verification required.");
   }
   generation.fetch_add(1);enabled=true;

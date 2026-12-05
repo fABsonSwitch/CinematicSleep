@@ -1,3 +1,9 @@
+# Dev 7 seamless cinematic (experimental)
+- Baseline: successful Dev 6 commit 47048ddc938a5855b976fc318196442d3738a552.
+- Independent legacy/Ore UI guard groups, reveal-on-input and optional ABI decoupled from hook installation.
+- Scoped stock sleep camera fade suppression with ownership and elapsed-time restoration; no change to sleep state or camera math.
+- Native runtime coverage remains unverified.
+
 # Dev6 presentation experiment
 
 - Added opt-in scoped UI suppression and scalar presentation ABI.

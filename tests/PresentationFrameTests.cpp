@@ -8,6 +8,17 @@
 using namespace cs;
 int main(){
  PresentationFrame a,b;
+ assert(exactBedScreen("in_bed_screen")&&exactBedScreen("bed.in_bed_screen"));
+ assert(!exactBedScreen("sleep_settings")&&!exactBedScreen("hud_screen"));
+ constexpr float r=16.f/255.f, z=32.f/255.f;
+ assert(stockSleepFade(true,r,r,z,.8f));
+ assert(!stockSleepFade(false,r,r,z,.8f)&&!stockSleepFade(true,0,0,0,.8f));
+ assert(!stockSleepFade(true,r,r,z,0)&&!stockSleepFade(true,r,r,z,1.1f));
+ assert(!stockSleepFade(true,r,r,z,NAN));
+ assert(restoreSleepFade(true,r,r,z,.8f,0,1.f,1.f));
+ assert(!restoreSleepFade(true,r,r,z,.8f,.2f,1.f,1.f));
+ assert(!restoreSleepFade(true,r,r,z,.8f,0,1.f,2.f));
+ assert(!restoreSleepFade(false,r,r,z,.8f,0,1.f,1.f));
  assert(!a.at(10));a.publish(1,10);assert(a.at(10)==1&&a.at(259)==1&&!a.at(260));assert(!b.at(10));
  a.publish(2,100);assert(a.at(100)==2);a.clear();assert(!a.at(101));
  a.publish(9,0xfffffff0u);assert(a.at(0xfffffff0u)==9&&a.at(0x10u)==9&&!a.at(0xeau));

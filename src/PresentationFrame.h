@@ -1,6 +1,8 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <cmath>
+#include <string_view>
 namespace cs {
 // Single render producer. Consumers observe a short-lived frame serial, never pointers
 // or persisted options. The deadline protects against suspended rendering and unload.
@@ -20,6 +22,17 @@ public:
   return remaining&&remaining<=ttl?std::uint32_t(v>>32):0;
  }
 };
+inline bool stockSleepFade(bool owner,float r,float g,float b,float alpha) noexcept {
+ constexpr float tol=.001f;
+ return owner&&std::isfinite(alpha)&&alpha>0&&alpha<=1.f&&
+        std::abs(r-16.f/255.f)<tol&&std::abs(g-16.f/255.f)<tol&&std::abs(b-32.f/255.f)<tol;
+}
+inline bool restoreSleepFade(bool owner,float r,float g,float b,float previous,float current,float previousElapsed,float currentElapsed) noexcept {
+ return current==0.f&&previousElapsed==currentElapsed&&stockSleepFade(owner,r,g,b,previous);
+}
+inline constexpr bool exactBedScreen(std::string_view s) noexcept {
+ return s=="in_bed_screen"||s=="sleep_screen"||s=="bed_screen"||s=="bed.in_bed_screen";
+}
 inline bool presentationAllowed(bool configured,bool poseApplied,bool matched,bool failed,
  bool localSleeping,bool safeScreen,bool escape) noexcept {
  return configured&&poseApplied&&matched&&!failed&&localSleeping&&safeScreen&&!escape;
