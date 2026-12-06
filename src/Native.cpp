@@ -1,6 +1,7 @@
 // Native API references: Lamium 0.10.4 (LGPL-3.0-only) setupCamera and player state.
 // Playback 0.4.3 used to identify renderer hook/field names; independent implementation.
 #include "SleepOrbit.h"
+#include "Sunrise.h"
 #include "SleepScreen.h"
 #include "NativePresentation.h"
 #include "PresentationFrame.h"
@@ -24,6 +25,7 @@
 #include "mc/client/game/ClientInstance.h"
 #include "mc/client/player/LocalPlayer.h"
 #include "mc/world/level/Level.h"
+#include "mc/world/level/dimension/Dimension.h"
 #include "mc/client/game/IClientInstance.h"
 #include "mc/client/options/IOptionRegistry.h"
 #include "mc/client/renderer/game/LevelRendererPlayer.h"
@@ -47,12 +49,19 @@
 #pragma comment(lib,"version.lib")
 namespace cs_native {
 std::atomic<bool> enabled=false, probeSleep=true, experiment=false, presentationConfigured=true;
-constexpr char BuildId[]="CinematicSleep-dev9-sleep-render-r2";
+constexpr char BuildId[]="CinematicSleep-dev9-sleep-render-r3";
 cs::Settings settings{}; // primary render thread after startup
 static std::filesystem::path settingsPath;
 static std::optional<std::filesystem::file_time_type> settingsStamp;
 static double settingsNextCheck{};
 static bool settingsReloadWarned=false, runtimeConfigured=false;
+static bool smoothSunrise=true;
+static double sunriseSeconds=0;
+static void readSunriseSettings(nlohmann::json const& j){
+ auto on=j.value("smoothSunrise",true);
+ auto seconds=cs::sane(j.value("sunriseDuration",0.),0.,0.,60.);
+ smoothSunrise=on;sunriseSeconds=seconds;
+}
 std::atomic<unsigned> generation{0};
 static std::atomic_uint32_t presentationSerial{0};
 static thread_local std::uint32_t frameSerial=0;
@@ -70,6 +79,7 @@ static void refreshCameraSettings(double t,bool readAtWake=false) noexcept {
   std::ifstream in(settingsPath);auto j=nlohmann::json::parse(in);
   auto next=readCameraSettings(j);
   bool on=j.value("enabled",false),camera=j.value("experimentalCamera",false),presentation=j.value("cinematicPresentation",true),probe=j.value("probeSleep",true);
+  readSunriseSettings(j);
   if(on!=runtimeConfigured||camera!=experiment.load())generation.fetch_add(1);
   if(presentation!=presentationConfigured.load()||on!=runtimeConfigured||camera!=experiment.load())cs_native_presentation::setRequested(on&&camera&&presentation);
   runtimeConfigured=on;experiment=camera;presentationConfigured=presentation;probeSleep=probe;settings=next;settingsStamp=stamp;settingsReloadWarned=false;
@@ -95,9 +105,20 @@ struct LocalState {
  cs::SleepOrbit orbit; unsigned gen{}; std::uint64_t id{}; int dim{};
  LocalPlayer const* player{}; void const* world{}; cs::ViewRecovery recovery; bool seen{},sleeping{},failed{},firstMatch{},moving{},denied{};
  unsigned missed{},attempts{}; bool viewReached{},viewMatched{},fadeObserved{},fadeMissLogged{},recoveryLogged{}; double started{},wakeObservedAt{}; std::int64_t initialSleepTime{-1}; bool morningSeen{},wakePending{};
+ cs::Sunrise sunrise; bool sunriseStarted{},sunrisePending{}; double bedEntered{},lastAwakeAt{-10.}; std::int64_t lastAwakeTime{-1};
  void reset(){*this=LocalState{};}
 };
 thread_local LocalState state;
+static thread_local Dimension const* skyDimension=nullptr;
+static thread_local int visualSkyTime{},realSkyTime{};
+LL_TYPE_INSTANCE_HOOK(SleepSkyTime,ll::memory::HookPriority::Normal,Dimension,
+ &Dimension::$getTimeOfDay,float,int time,float partialTick){
+ if(skyDimension==this&&time>=0){
+  auto distance=std::abs(time%24000-realSkyTime%24000);
+  if(distance<=2||distance>=23998)return origin(visualSkyTime,partialTick);
+ }
+ return origin(time,partialTick);
+}
 thread_local std::optional<cs::Pose> submitted;
 using CameraComponent=MinecraftCamera::CameraComponent;
 static bool validClient(ClientInstance& c) {
@@ -280,7 +301,7 @@ thread_local bool frameInProgress=false;
 struct FrameGuard {
  bool completed=false;
  FrameGuard(){frameInProgress=true;}
- ~FrameGuard(){if(!completed)cs_native_presentation::clear();submitted.reset();activeScope=nullptr;activeFade=nullptr;frameInProgress=false;}
+ ~FrameGuard(){skyDimension=nullptr;if(!completed)cs_native_presentation::clear();submitted.reset();activeScope=nullptr;activeFade=nullptr;frameInProgress=false;}
 };
 LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
  &GameRenderer::renderCurrentFrame,void,float partialTick){
@@ -300,11 +321,15 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
    if(state.gen!=gen||state.player!=p||state.world!=&p->getLevel()||state.id!=id||state.dim!=dim){previousMatch=false;state.reset();cs_native_presentation::resetSession();state.gen=gen;state.player=p;state.world=&p->getLevel();state.id=id;state.dim=dim;}
    bool sleeping=p->isSleeping();
    bool waking=state.seen&&state.sleeping&&!sleeping;
-   auto const sampleTime=(sleeping||waking||state.wakePending)?p->getLevel().getTime():-1;
+   auto const clockNow=now();
+   bool const rememberAwake=!sleeping&&!waking&&clockNow-state.lastAwakeAt>=1.;
+   auto const sampleTime=(sleeping||waking||state.wakePending||state.sunrisePending||state.sunrise.active()||rememberAwake)?p->getLevel().getTime():-1;
+   if(rememberAwake){state.lastAwakeTime=sampleTime;state.lastAwakeAt=clockNow;}
    if(sleeping&&state.initialSleepTime>=0&&cs::morningAfter(state.initialSleepTime,sampleTime))state.morningSeen=true;
    if(waking){
      refreshCameraSettings(now(),true);
-    state.wakeObservedAt=now();state.wakePending=settings.postWakeHold>0&&!state.failed&&state.orbit.active();
+     state.wakeObservedAt=now();state.wakePending=settings.postWakeHold>0&&!state.failed&&state.orbit.ownsShot();
+     state.sunrisePending=smoothSunrise&&dim==0&&!state.sunriseStarted;
     if(probeSleep)logger().info("Wake sample: initial={} current={} duration={} morningSeen={}",state.initialSleepTime,sampleTime,settings.postWakeHold,state.morningSeen);
    }
    bool naturalWake=state.wakePending&&(state.morningSeen||cs::morningAfter(state.initialSleepTime,sampleTime));
@@ -314,6 +339,12 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
     if(sleeping||!state.seen){
      state.recoveryLogged=false;state.recovery={};state.failed=false;state.firstMatch=false;state.moving=false;state.denied=false;state.missed=0;state.attempts=0;state.started=0;
      state.initialSleepTime=sleeping?sampleTime:-1;state.morningSeen=false;state.wakePending=false;
+     if(sleeping){
+      state.bedEntered=clockNow;state.sunrise.stop();state.sunriseStarted=false;state.sunrisePending=false;
+      if(clockNow-state.lastAwakeAt<=2.&&cs::morningAfter(state.lastAwakeTime,sampleTime)){
+       state.initialSleepTime=state.lastAwakeTime;state.morningSeen=true;
+      }
+     }
     }
     state.seen=true;state.sleeping=sleeping;
     if(probeSleep)logger().info("Frame sleep state: sleeping={} dimension={}",sleeping,dim);
@@ -323,6 +354,18 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
    if(escape){state.wakePending=false;state.orbit.cancel();state.failed=true;cs_native_presentation::clear();}
    bool const shot=sleeping||waking||state.wakePending||state.orbit.postWake();
    bool screenOK=!shot||safeScreen(*client);
+   if(!smoothSunrise||dim!=0||escape||state.failed||(!screenOK&&shot)){
+    state.sunrise.stop();state.sunrisePending=false;
+   }else{
+    if((sleeping||state.sunrisePending)&&!state.sunriseStarted&&cs::morningAfter(state.initialSleepTime,sampleTime)){
+     state.sunrise.begin(state.initialSleepTime,sampleTime,clockNow,sunriseSeconds,clockNow-state.bedEntered);
+     state.sunriseStarted=true;state.sunrisePending=false;
+    }
+    if(state.sunrisePending&&clockNow-state.wakeObservedAt>2.)state.sunrisePending=false;
+    if(auto skyTime=state.sunrise.sample(sampleTime,clockNow);skyTime&&(shot||safeScreen(*client))){
+     skyDimension=&p->getDimension();realSkyTime=sampleTime;visualSkyTime=*skyTime;
+    }
+   }
    if(sleeping&&!screenOK){state.orbit.suspend(t);state.recovery.interrupted();}
    if(!camera){
     if(sleeping){state.orbit.suspend(t);if(screenOK&&state.recovery.allowed(t))state.recovery.missed(t);}
@@ -417,13 +460,13 @@ LL_TYPE_INSTANCE_HOOK(SleepObserver,ll::memory::HookPriority::Normal,LevelRender
  }catch(...){obs={};}
 }
 class Mod{
- ll::mod::NativeMod& mod=*ll::mod::NativeMod::current();bool configured=false,frameInstalled=false,viewInstalled=false,observerInstalled=false,handInstalled=false,presentationRequested=true;
+  ll::mod::NativeMod& mod=*ll::mod::NativeMod::current();bool configured=false,frameInstalled=false,viewInstalled=false,observerInstalled=false,handInstalled=false,skyInstalled=false,presentationRequested=true;
 public:
  static Mod& instance(){static Mod m;return m;}
  bool load(){mod.getLogger().info("Build identity: {}",BuildId);try{auto path=mod.getConfigDir()/"settings.json";settingsPath=path;if(std::filesystem::exists(path)){
   std::ifstream in(path);auto j=nlohmann::json::parse(in);in.close();configured=j.value("enabled",false);probeSleep=j.value("probeSleep",true);experiment=j.value("experimentalCamera",false);presentationRequested=j.value("cinematicPresentation",true);presentationConfigured=presentationRequested;
-  settings=readCameraSettings(j);
-  nlohmann::json defaults={{"enabled",false},{"probeSleep",true},{"experimentalCamera",false},{"cinematicPresentation",true},{"radius",35.},{"height",20.},{"speed",5.},{"entry",1.},{"clockwise",true},{"targetOffset",0.},{"extendedDuration",0.},{"complete360",false}};
+  settings=readCameraSettings(j);readSunriseSettings(j);
+  nlohmann::json defaults={{"enabled",false},{"probeSleep",true},{"experimentalCamera",false},{"cinematicPresentation",true},{"radius",35.},{"height",20.},{"speed",5.},{"entry",1.},{"clockwise",true},{"targetOffset",0.},{"extendedDuration",0.},{"complete360",false},{"smoothSunrise",true},{"sunriseDuration",0.}};
   bool migrate=false;for(auto i=defaults.begin();i!=defaults.end();++i)if(!j.contains(i.key())){j[i.key()]=i.value();migrate=true;}
   if(migrate){
    std::error_code ec;auto backup=path;backup+=L".pre-dev9.bak";
@@ -435,7 +478,7 @@ public:
     else mod.getLogger().info("Settings migration saved; duration slider key available.");
    }else mod.getLogger().warn("Settings backup failed; existing file preserved.");
   }
- }else{std::filesystem::create_directories(path.parent_path());std::ofstream out(path);out<<nlohmann::json{{"enabled",false},{"probeSleep",true},{"experimentalCamera",false},{"cinematicPresentation",true},{"radius",35.},{"height",20.},{"speed",5.},{"entry",1.},{"clockwise",true},{"targetOffset",0.},{"extendedDuration",0.},{"complete360",false}}.dump(2);}
+ }else{std::filesystem::create_directories(path.parent_path());std::ofstream out(path);out<<nlohmann::json{{"enabled",false},{"probeSleep",true},{"experimentalCamera",false},{"cinematicPresentation",true},{"radius",35.},{"height",20.},{"speed",5.},{"entry",1.},{"clockwise",true},{"targetOffset",0.},{"extendedDuration",0.},{"complete360",false},{"smoothSunrise",true},{"sunriseDuration",0.}}.dump(2);}
  runtimeConfigured=configured;{std::error_code ec;auto stamp=std::filesystem::last_write_time(path,ec);if(!ec)settingsStamp=stamp;settingsNextCheck=0;}
  mod.getLogger().info("Settings: path={} enabled={} probeSleep={} experimentalCamera={}",path.string(),configured,probeSleep.load(),experiment.load());
  }catch(...){configured=false;mod.getLogger().warn("Invalid settings; hooks disabled. Existing config preserved.");}return true;}
@@ -445,6 +488,8 @@ public:
   {
    if(SleepView::hook(true)!=0){disable();mod.getLogger().error("Final view hook unavailable; disabled.");return true;}viewInstalled=true;
    handInstalled=SleepFirstPerson::hook(true)==0;
+   skyInstalled=SleepSkyTime::hook(true)==0;
+   mod.getLogger().info("Local sunrise renderer hook={}",skyInstalled);
    mod.getLogger().info("Cinematic first-person suppression hook={}",handInstalled);
    if(SleepFrame::hook(true)!=0){disable();mod.getLogger().error("Frame camera hook unavailable; disabled.");return true;}frameInstalled=true;
   }
@@ -457,6 +502,7 @@ public:
   mod.getLogger().info("Cinematic camera: camera={} presentationRequested={} extendedDuration={} complete360={}; native sunrise interception unavailable, vanilla world time retained.",experiment.load(),presentationRequested,settings.postWakeHold,settings.complete360);return true;
  }catch(...){disable();return false;}}
  bool disable(){enabled=false;generation.fetch_add(1);cs_native_presentation::setRequested(false);bool ok=cs_native_presentation::uninstall();
+  if(skyInstalled){if(SleepSkyTime::unhook(true))skyInstalled=false;else ok=false;}
   if(handInstalled){if(SleepFirstPerson::unhook(true))handInstalled=false;else ok=false;}
   if(frameInstalled){if(SleepFrame::unhook(true))frameInstalled=false;else ok=false;}
   if(viewInstalled){if(SleepView::unhook(true))viewInstalled=false;else ok=false;}

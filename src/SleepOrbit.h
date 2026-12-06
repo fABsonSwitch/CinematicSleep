@@ -13,7 +13,7 @@ inline bool morningAfter(std::int64_t initial,std::int64_t current) noexcept {
 class SleepOrbit {
  std::uint64_t context_{}; bool awakeSeen_{},wasSleeping_{},active_{},cancelled_{},paused_{},pending_{},postWake_{};
  Pose previous_{},start_{},shown_{}; Vec anchor_{}; Settings cfg_{};
- double elapsed_{},last_{},theta_{},wakeAt_{},wakeSpeed_{},ramp_{};
+ double elapsed_{},last_{},theta_{},wakeAt_{},wakeSpeed_{},ramp_{},requestedHold_{};
  void endAwake(Pose live) noexcept {
   active_=postWake_=false;wasSleeping_=false;awakeSeen_=true;previous_=live;
   cancelled_=paused_=pending_=false;
@@ -34,6 +34,7 @@ class SleepOrbit {
  }
 public:
  bool active() const noexcept {return active_&&!paused_;}
+ bool ownsShot() const noexcept {return active_&&!cancelled_;}
  bool postWake() const noexcept {return active_&&postWake_;}
  void reset() noexcept {*this=SleepOrbit{};}
  void cancel() noexcept {active_=postWake_=false;cancelled_=true;pending_=false;}
@@ -48,7 +49,7 @@ public:
     wasSleeping_=false;awakeSeen_=true;previous_=live;
     s.normalize();cfg_.postWakeHold=s.postWakeHold;cfg_.complete360=s.complete360;
     if(active_&&!cancelled_&&allowed&&naturalWake&&cfg_.postWakeHold>0){
-     postWake_=true;paused_=false;wakeAt_=now;wakeSpeed_=cfg_.speed;ramp_=std::min(1.,cfg_.postWakeHold*.5);
+     postWake_=true;paused_=false;wakeAt_=now;wakeSpeed_=cfg_.speed;ramp_=std::min(1.,cfg_.postWakeHold*.5);requestedHold_=cfg_.postWakeHold;
      if(cfg_.complete360){
       auto remaining=360.-cfg_.speed*elapsed_;
       if(remaining>0)wakeSpeed_=std::clamp((remaining-cfg_.speed*ramp_*.5)/(cfg_.postWakeHold-ramp_*.5),cfg_.speed,30.);
@@ -57,7 +58,13 @@ public:
    }
    if(!postWake_||!active_||cancelled_||!allowed){endAwake(live);return {};}
    paused_=false; // a transient render miss must not permanently disable a valid awake orbit
-   double t=now-wakeAt_;if(!std::isfinite(t)||t<0||t>=cfg_.postWakeHold+cfg_.exit){endAwake(live);return {};}
+   double t=now-wakeAt_;if(!std::isfinite(t)||t<0){endAwake(live);return {};}
+   double hold=sane(s.postWakeHold,0.,0.,60.);
+   if(hold!=requestedHold_){
+    if(t<cfg_.postWakeHold)cfg_.postWakeHold=std::max(t,hold);
+    requestedHold_=hold;
+   }
+   if(t>=cfg_.postWakeHold+cfg_.exit){endAwake(live);return {};}
    if(t<cfg_.postWakeHold)shown_=postPose(t);
    else shown_=blend(postPose(cfg_.postWakeHold),live,cfg_.exit>0?smooth((t-cfg_.postWakeHold)/cfg_.exit):1.);
    if(!valid(shown_)){endAwake(live);return {};}

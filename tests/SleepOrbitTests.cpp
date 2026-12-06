@@ -1,5 +1,6 @@
 #include "SleepOrbit.h"
 #include "SleepScreen.h"
+#include "Sunrise.h"
 #ifdef NDEBUG
 #undef NDEBUG
 #endif
@@ -35,6 +36,11 @@ int main(){
  auto run=[&](int fps){SleepOrbit s;s.frame(0,1,false,true,bed,p,cfg);s.frame(1,1,true,true,bed,p,cfg);std::optional<Pose> result;for(int i=1;i<=fps*2;++i)result=s.frame(1.+double(i)/fps,1,true,true,bed,p,cfg);return *result;};
  auto a=run(30);for(int fps:{60,120,144}){auto b=run(fps);assert(std::abs(a.eye.x-b.eye.x)<1e-8&&std::abs(a.eye.z-b.eye.z)<1e-8);}
  // Post-wake hold requires corroboration and a positive configured duration.
+ Sunrise sky;sky.begin(18000,24000,0,10,4.9);
+ assert(sky.sample(24000,0)==18000);assert(sky.sample(24100,5)==21050);
+ assert(!sky.sample(24200,10));assert(!sky.active());
+ sky.begin(23960,5,0,0,5);assert(sky.sample(5,0)==23960);assert(!sky.sample(105,5));
+ sky.begin(18000,24000,0,60,5);assert(!sky.sample(36000,1));assert(!sky.active());
  assert(morningAfter(22750,10));assert(morningAfter(9*24000+8000,10*24000+1));
  assert(!morningAfter(22750,8000));assert(!morningAfter(8*24000+17000,10*24000+1));
  assert(morningAfter(9*24000+13000,10*24000));assert(!morningAfter(9*24000+13000,9*24000+14000));assert(!morningAfter(9*24000+13000,11*24000));assert(!morningAfter(-1,24000));
@@ -62,6 +68,14 @@ int main(){
  assert(delayedLiveSettings.frame(2,1,false,true,bed,p,late,false,false,false,true));
  assert(delayedLiveSettings.frame(2.4,1,false,true,bed,p,late,false,false,true)&&delayedLiveSettings.postWake());
  assert(delayedLiveSettings.frame(10,1,false,true,bed,p,late));
+ SleepOrbit resized;late.postWakeHold=3;
+ resized.frame(0,1,false,true,bed,p,late);resized.frame(1,1,true,true,bed,p,late);
+ resized.suspend(1.5);assert(resized.ownsShot());
+ assert(resized.frame(2,1,false,true,bed,p,late,false,false,true));
+ late.postWakeHold=12;assert(resized.frame(3,1,false,true,bed,p,late));
+ assert(resized.frame(7,1,false,true,bed,p,late));
+ late.postWakeHold=0;assert(resized.frame(7.1,1,false,true,bed,p,late));
+ assert(!resized.frame(8.2,1,false,true,bed,p,late));
  std::cout<<"PASS: live duration at wake and delayed authoritative morning sample\n";
  std::cout<<"PASS: full orbit with sufficient duration, transient post-wake recovery, equal-time extended paths\n";
  std::cout<<"PASS: verified morning-edge model, post-wake hold, return, cancellation and context cleanup\n";

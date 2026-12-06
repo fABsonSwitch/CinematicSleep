@@ -1,14 +1,1 @@
-{
-  "enabled": false,
-  "probeSleep": true,
-  "experimentalCamera": false,
-  "radius": 35,
-  "height": 20,
-  "speed": 5,
-  "entry": 1,
-  "clockwise": true,
-  "targetOffset": 0,
-  "cinematicPresentation": true,
-  "extendedDuration": 0,
-  "complete360": false
-}
+{"enabled":false,"probeSleep":true,"experimentalCamera":false,"radius":35,"height":20,"speed":5,"entry":1,"clockwise":true,"targetOffset":0,"cinematicPresentation":true,"extendedDuration":0,"complete360":false,"smoothSunrise":true,"sunriseDuration":0}

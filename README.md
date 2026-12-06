@@ -4,6 +4,8 @@ The click used to enter bed can be held until release. A fresh click or Tab reve
 
 Save Extended Cinematic Duration in ModMenuBE while playing. The camera reads the saved value again at wake, accepts a wrapped night-to-morning clock and allows two seconds for the server's morning time to arrive. The slider controls extra local camera time after wake. The world clock continues to follow vanilla sleep.
 
+Smooth Night-to-Day Transition uses the Overworld sky renderer once the local client receives a genuine next-morning time. Sunrise Duration is independent of the camera extension. Its range is 0–60 seconds. Zero follows the observed sleep interval up to five seconds. Hosts and guests each render the transition locally. Day Counter continues to read the real level clock. Shaders that supply their own sky clock require a visual check.
+
 # Post-wake first-person and HUD regression
 The exact SDK ItemInHandRenderer::renderFirstPerson pass is now conditionally suppressed inside a submitted local aerial camera frame only. No options or player perspective are changed. Normal HUD draw is suppressed only on confirmed post-wake frames; legacy outer UI events remain available for Day Counter. Native pass ordering, TACZ custom viewmodels and HUD composition still require gameplay verification. No promise that all third-party hand/HUD paths are covered.
 
