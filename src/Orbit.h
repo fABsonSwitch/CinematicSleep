@@ -10,8 +10,8 @@ inline bool finite(Vec a){return std::isfinite(a.x)&&std::isfinite(a.y)&&std::is
 inline double sane(double x,double def,double lo,double hi){return std::isfinite(x)?std::clamp(x,lo,hi):def;}
 struct Pose {Vec eye; double yaw{},pitch{},fov{65};};
 inline bool valid(Pose p){return finite(p.eye)&&std::isfinite(p.yaw)&&std::isfinite(p.pitch)&&std::isfinite(p.fov)&&p.fov>0&&p.fov<180;}
-struct Settings {double radius=35,height=20,duration=8,speed=5,fov=65,entry=1,exit=1,hold=3,targetOffset=0; bool clockwise=true,inheritFov=false;
- void normalize(){radius=sane(radius,35,10,100);height=sane(height,20,5,80);duration=sane(duration,8,3,30);speed=sane(speed,5,1,30);fov=sane(fov,65,30,110);entry=sane(entry,1,0,duration/3);exit=sane(exit,1,0,duration/3);hold=sane(hold,3,0,3);targetOffset=sane(targetOffset,0,-20,20);}
+struct Settings {double radius=35,height=20,duration=8,speed=5,fov=65,entry=1,exit=1,hold=3,targetOffset=0; bool clockwise=true,inheritFov=false; double postWakeHold=0; bool complete360=false;
+ void normalize(){radius=sane(radius,35,10,100);height=sane(height,20,5,80);duration=sane(duration,8,3,30);speed=sane(speed,5,1,30);fov=sane(fov,65,30,110);entry=sane(entry,1,0,duration/3);exit=sane(exit,1,0,duration/3);hold=sane(hold,3,0,3);targetOffset=sane(targetOffset,0,-20,20);postWakeHold=sane(postWakeHold,0,0,60);}
 };
 inline double smooth(double t){t=std::clamp(t,0.,1.);return t*t*t*(10+t*(-15+6*t));}
 inline double angleMix(double a,double b,double t){return a+std::remainder(b-a,360.)*t;}

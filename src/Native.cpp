@@ -22,6 +22,7 @@
 #include "ll/api/service/TargetedBedrock.h"
 #include "mc/client/game/ClientInstance.h"
 #include "mc/client/player/LocalPlayer.h"
+#include "mc/world/level/Level.h"
 #include "mc/client/game/IClientInstance.h"
 #include "mc/client/options/IOptionRegistry.h"
 #include "mc/client/renderer/game/LevelRendererPlayer.h"
@@ -45,7 +46,7 @@
 #pragma comment(lib,"version.lib")
 namespace cs_native {
 std::atomic<bool> enabled=false, probeSleep=true, experiment=false, presentationConfigured=true;
-constexpr char BuildId[]="CinematicSleep-dev8-definitive-20261206";
+constexpr char BuildId[]="CinematicSleep-dev9-candidate-20261206";
 cs::Settings settings{}; // configured before installing hooks; never changed while enabled
 std::atomic<unsigned> generation{0};
 static std::atomic_uint32_t presentationSerial{0};
@@ -70,7 +71,7 @@ static bool versionOK(){
 struct LocalState {
  cs::SleepOrbit orbit; unsigned gen{}; std::uint64_t id{}; int dim{};
  LocalPlayer const* player{}; void const* world{}; cs::ViewRecovery recovery; bool seen{},sleeping{},failed{},firstMatch{},moving{},denied{};
- unsigned missed{},attempts{}; bool viewReached{},viewMatched{},fadeObserved{},fadeMissLogged{},recoveryLogged{}; double started{};
+ unsigned missed{},attempts{}; bool viewReached{},viewMatched{},fadeObserved{},fadeMissLogged{},recoveryLogged{}; double started{}; std::int64_t initialSleepTime{-1};
  void reset(){*this=LocalState{};}
 };
 thread_local LocalState state;
@@ -260,14 +261,21 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
    auto id=static_cast<std::uint64_t>(p->getRuntimeID().rawID);auto dim=static_cast<int>(p->getDimensionId());auto gen=generation.load();
    if(state.gen!=gen||state.player!=p||state.world!=&p->getLevel()||state.id!=id||state.dim!=dim){previousMatch=false;state.reset();cs_native_presentation::resetSession();state.gen=gen;state.player=p;state.world=&p->getLevel();state.id=id;state.dim=dim;}
    bool sleeping=p->isSleeping();
+   bool waking=state.seen&&state.sleeping&&!sleeping;
+   bool naturalWake=waking&&settings.postWakeHold>0&&!state.failed&&cs::morningAfter(state.initialSleepTime,p->getLevel().getTime());
    if(!state.seen||state.sleeping!=sleeping){
-    previousMatch=false;cs_native_presentation::resetSession();state.fadeObserved=false;state.fadeMissLogged=false;state.recoveryLogged=false;state.recovery={};state.seen=true;state.sleeping=sleeping;state.failed=false;state.firstMatch=false;state.moving=false;state.denied=false;state.missed=0;state.attempts=0;state.started=0;
+    previousMatch=false;cs_native_presentation::resetSession();state.fadeObserved=false;state.fadeMissLogged=false;
+    if(sleeping||!state.seen){
+     state.recoveryLogged=false;state.recovery={};state.failed=false;state.firstMatch=false;state.moving=false;state.denied=false;state.missed=0;state.attempts=0;state.started=0;
+     state.initialSleepTime=sleeping&&settings.postWakeHold>0?p->getLevel().getTime():-1;
+    }
+    state.seen=true;state.sleeping=sleeping;
     if(probeSleep)logger().info("Frame sleep state: sleeping={} dimension={}",sleeping,dim);
    }
    auto* camera=gameCamera(*client);auto t=now();
-   bool escape=sleeping&&(GetAsyncKeyState(VK_ESCAPE)&0x8000);
+   bool escape=(sleeping||waking||state.orbit.postWake())&&(GetAsyncKeyState(VK_ESCAPE)&0x8000);
    if(escape){state.orbit.cancel();state.failed=true;cs_native_presentation::clear();}
-   bool screenOK=!sleeping||safeScreen(*client);
+   bool screenOK=sleeping?safeScreen(*client):(!client->isShowingMenu()&&safeScreen(*client));
    if(sleeping&&!screenOK){state.orbit.suspend(t);state.recovery.interrupted();}
    if(!camera){
     if(sleeping){state.orbit.suspend(t);if(screenOK&&state.recovery.allowed(t))state.recovery.missed(t);}
@@ -276,11 +284,11 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
     auto pos=p->getPosition();
     bool allowed=!state.failed&&screenOK&&state.recovery.allowed(t);
     auto pose=state.orbit.frame(t,1,sleeping,allowed,{pos.x,pos.y,pos.z},readPose(*camera),settings,
-                                !state.failed, sleeping&&client->isInBedScreen());
+                                !state.failed, sleeping&&client->isInBedScreen(),naturalWake);
     if(pose){
      scope.emplace(p,id,dim);
      if(!scope->apply(*client,*pose)){scope.reset();state.orbit.suspend(t);state.recovery.missed(t);}
-     else {submitted=pose;activeScope=&*scope;++state.attempts;if(state.attempts==1){state.started=t;logger().info("Experimental sleep view submitted to early camera components.");}}
+     else {submitted=pose;activeScope=&*scope;++state.attempts;if(state.attempts==1){state.started=t;logger().info("Cinematic sleep view submitted to early camera components.");}}
     }
    }
    if(state.recovery.failed()){state.failed=true;state.orbit.cancel();}
@@ -310,14 +318,14 @@ LL_TYPE_INSTANCE_HOOK(SleepView,ll::memory::HookPriority::Lowest,LevelRendererPl
  auto* result=origin(renderObject,screenContext,clientSubId);
  if(!submitted||!result||!enabled.load()||!state.player||!mClientInstance.isPrimaryClient()||mClientInstance.getLocalPlayer()!=state.player)return result;
  try{
-  if(!state.player->isSleeping()||!state.player->mLevel|| &state.player->getLevel()!=state.world){state.viewMatched=false;cs_native_presentation::clear();if(activeFade)activeFade->restore();return result;}
+  if((!state.player->isSleeping()&&!state.orbit.postWake())||!state.player->mLevel|| &state.player->getLevel()!=state.world){state.viewMatched=false;cs_native_presentation::clear();if(activeFade)activeFade->restore();return result;}
   state.viewReached=true;
   auto actual=result->mViewData.get().mCameraPos.get();auto expected=submitted->eye;
   bool match=std::isfinite(actual.x)&&std::isfinite(actual.y)&&std::isfinite(actual.z)&&
              std::abs(actual.x-expected.x)<.25&&std::abs(actual.y-expected.y)<.25&&std::abs(actual.z-expected.z)<.25;
   if(match){
    state.missed=0;state.viewMatched=true;
-   cs_native_presentation::publish(frameSerial);
+   cs_native_presentation::publish(frameSerial,state.orbit.postWake());
    suppressSleepFade();
    if(!state.firstMatch){state.firstMatch=true;logger().info("Final view matched camera sample; visual verification required.");}
    auto pos=state.player->getPosition();
@@ -363,8 +371,13 @@ public:
  static Mod& instance(){static Mod m;return m;}
  bool load(){mod.getLogger().info("Build identity: {}",BuildId);try{auto path=mod.getConfigDir()/"settings.json";if(std::filesystem::exists(path)){
   std::ifstream in(path);auto j=nlohmann::json::parse(in);configured=j.value("enabled",false);probeSleep=j.value("probeSleep",true);experiment=j.value("experimentalCamera",false);presentationRequested=j.value("cinematicPresentation",true);presentationConfigured=presentationRequested;
-  settings.radius=j.value("radius",35.);settings.height=j.value("height",20.);settings.speed=j.value("speed",5.);settings.entry=j.value("entry",1.);settings.clockwise=j.value("clockwise",true);settings.targetOffset=j.value("targetOffset",0.);settings.normalize();
- }else{std::filesystem::create_directories(path.parent_path());std::ofstream out(path);out<<nlohmann::json{{"enabled",false},{"probeSleep",true},{"experimentalCamera",false},{"cinematicPresentation",true}}.dump(2);}
+  settings.radius=j.value("radius",35.);settings.height=j.value("height",20.);settings.speed=j.value("speed",5.);settings.entry=j.value("entry",1.);settings.clockwise=j.value("clockwise",true);settings.targetOffset=j.value("targetOffset",0.);settings.postWakeHold=j.value("extendedDuration",0.);settings.complete360=j.value("complete360",false);settings.normalize();
+  if(!j.contains("extendedDuration")||!j.contains("complete360")){
+   if(!j.contains("extendedDuration"))j["extendedDuration"]=0.;if(!j.contains("complete360"))j["complete360"]=false;
+   auto tmp=path;tmp+=L".dev9.tmp";std::ofstream out(tmp);out<<j.dump(2);out.close();
+   if(!out||!MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){std::error_code ec;std::filesystem::remove(tmp,ec);mod.getLogger().warn("New settings not saved; existing file preserved.");}
+  }
+ }else{std::filesystem::create_directories(path.parent_path());std::ofstream out(path);out<<nlohmann::json{{"enabled",false},{"probeSleep",true},{"experimentalCamera",false},{"cinematicPresentation",true},{"radius",35.},{"height",20.},{"speed",5.},{"entry",1.},{"clockwise",true},{"targetOffset",0.},{"extendedDuration",0.},{"complete360",false}}.dump(2);}
  mod.getLogger().info("Settings: path={} enabled={} probeSleep={} experimentalCamera={}",path.string(),configured,probeSleep.load(),experiment.load());
  }catch(...){configured=false;mod.getLogger().warn("Invalid settings; hooks disabled. Existing config preserved.");}return true;}
  bool enable(){if(!configured){mod.getLogger().info("Cinematic Sleep disabled in settings.");return true;}try{
@@ -380,7 +393,7 @@ public:
    else mod.getLogger().info("Cinematic presentation hooks installed; live sleep UI verification required.");
   }
   generation.fetch_add(1);enabled=true;
-  mod.getLogger().warn("Experimental camera build: camera={} presentationRequested={}",experiment.load(),presentationRequested);return true;
+  mod.getLogger().info("Cinematic camera: camera={} presentationRequested={} extendedDuration={} complete360={}; native sunrise interception unavailable, vanilla world time retained.",experiment.load(),presentationRequested,settings.postWakeHold,settings.complete360);return true;
  }catch(...){disable();return false;}}
  bool disable(){enabled=false;generation.fetch_add(1);cs_native_presentation::setRequested(false);bool ok=cs_native_presentation::uninstall();
   if(frameInstalled){if(SleepFrame::unhook(true))frameInstalled=false;else ok=false;}

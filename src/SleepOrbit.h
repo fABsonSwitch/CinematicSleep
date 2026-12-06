@@ -1,23 +1,64 @@
 #pragma once
 #include "Orbit.h"
 namespace cs {
-// Each client owns its own session. Suspension does not consume the sleep edge,
-// advance orbit time, or override an explicit cancellation. A native-confirmed
-// bed permits a late observation to start without a previous awake frame.
+// Only a forward next-morning sample corroborates an actual sleep-to-awake edge.
+// Unknown clock ordering, external discontinuities and same-day manual wake fail open.
+inline bool morningAfter(std::int64_t initial,std::int64_t current) noexcept {
+ return initial>=0&&current>=0&&initial%24000>=12000&&
+        current/24000==initial/24000+1&&current%24000<=2000;
+}
+// Each client owns its own session; no world-clock, input or bed mutation.
 class SleepOrbit {
- std::uint64_t context_{}; bool awakeSeen_{},wasSleeping_{},active_{},cancelled_{},paused_{},pending_{};
- Pose previous_{},start_{}; Vec anchor_{}; Settings cfg_{};
- double elapsed_{},last_{},theta_{};
+ std::uint64_t context_{}; bool awakeSeen_{},wasSleeping_{},active_{},cancelled_{},paused_{},pending_{},postWake_{};
+ Pose previous_{},start_{},shown_{}; Vec anchor_{}; Settings cfg_{};
+ double elapsed_{},last_{},theta_{},wakeAt_{},wakeSpeed_{},ramp_{};
+ void endAwake(Pose live) noexcept {
+  active_=postWake_=false;wasSleeping_=false;awakeSeen_=true;previous_=live;
+  cancelled_=paused_=pending_=false;
+ }
+ // Integrated smoothstep velocity ramp: no angular-position discontinuity at wake.
+ double postAngle(double t)const noexcept {
+  if(ramp_<=0)return wakeSpeed_*t;
+  double x=std::clamp(t/ramp_,0.,1.);
+  double integrated=ramp_*(x*x*x-.5*x*x*x*x);
+  if(t>ramp_)integrated+=t-ramp_;
+  return cfg_.speed*t+(wakeSpeed_-cfg_.speed)*integrated;
+ }
+ Pose postPose(double t)const noexcept {
+  constexpr double rad=std::numbers::pi/180.;
+  double a=theta_+(cfg_.clockwise?1:-1)*(cfg_.speed*elapsed_+postAngle(t))*rad;
+  auto target=orbit(anchor_,start_,cfg_,a,0);
+  return blend(start_,target,cfg_.entry>0?smooth((elapsed_+t)/cfg_.entry):1.);
+ }
 public:
  bool active() const noexcept {return active_&&!paused_;}
+ bool postWake() const noexcept {return active()&&postWake_;}
  void reset() noexcept {*this=SleepOrbit{};}
- void cancel() noexcept {active_=false;cancelled_=true;pending_=false;}
+ void cancel() noexcept {active_=postWake_=false;cancelled_=true;pending_=false;}
  void suspend(double now) noexcept {paused_=true;last_=now;}
  std::optional<Pose> frame(double now,std::uint64_t context,bool sleeping,bool allowed,Vec bed,Pose live,Settings s,
-                           bool temporary=false,bool nativeBed=false) noexcept {
+                           bool temporary=false,bool nativeBed=false,bool naturalWake=false) noexcept {
   if(!context||!std::isfinite(now)||!valid(live)||!finite(bed)){reset();return {};}
   if(context_!=context){reset();context_=context;}
-  if(!sleeping){active_=false;wasSleeping_=false;awakeSeen_=true;previous_=live;cancelled_=paused_=pending_=false;return {};}
+  if(!sleeping){
+   if(wasSleeping_){
+    wasSleeping_=false;awakeSeen_=true;previous_=live;
+    if(active_&&!cancelled_&&allowed&&naturalWake&&cfg_.postWakeHold>0){
+     postWake_=true;paused_=false;wakeAt_=now;wakeSpeed_=cfg_.speed;ramp_=std::min(1.,cfg_.postWakeHold*.5);
+     if(cfg_.complete360){
+      auto remaining=360.-cfg_.speed*elapsed_;
+      if(remaining>0)wakeSpeed_=std::clamp((remaining-cfg_.speed*ramp_*.5)/(cfg_.postWakeHold-ramp_*.5),cfg_.speed,30.);
+     }
+    }else{endAwake(live);return {};}
+   }
+   if(!postWake_||!active_||cancelled_||!allowed){endAwake(live);return {};}
+   double t=now-wakeAt_;if(!std::isfinite(t)||t<0||t>=cfg_.postWakeHold+cfg_.exit){endAwake(live);return {};}
+   if(t<cfg_.postWakeHold)shown_=postPose(t);
+   else shown_=blend(postPose(cfg_.postWakeHold),live,cfg_.exit>0?smooth((t-cfg_.postWakeHold)/cfg_.exit):1.);
+   if(!valid(shown_)){endAwake(live);return {};}
+   return shown_;
+  }
+  if(postWake_){endAwake(live);}
   bool edge=!wasSleeping_;wasSleeping_=true;
   if(edge)pending_=awakeSeen_||nativeBed;
   else if(!awakeSeen_&&!active_&&!cancelled_&&nativeBed)pending_=true;
@@ -30,9 +71,9 @@ public:
   if(!std::isfinite(dt)||dt<0){cancel();return {};}
   elapsed_+=std::min(dt,0.1);
   auto target=orbit(anchor_,start_,cfg_,theta_,elapsed_);
-  auto shown=blend(start_,target,cfg_.entry>0?smooth(elapsed_/cfg_.entry):1.);
-  if(!valid(shown)){cancel();return {};}
-  return shown;
+  shown_=blend(start_,target,cfg_.entry>0?smooth(elapsed_/cfg_.entry):1.);
+  if(!valid(shown_)){cancel();return {};}
+  return shown_;
  }
 };
 // Consecutive missing/mismatched final views trigger a bounded cooldown and

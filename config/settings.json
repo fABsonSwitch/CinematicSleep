@@ -8,5 +8,7 @@
   "entry": 1,
   "clockwise": true,
   "targetOffset": 0,
-  "cinematicPresentation": true
+  "cinematicPresentation": true,
+  "extendedDuration": 0,
+  "complete360": false
 }

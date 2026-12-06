@@ -25,18 +25,19 @@
 namespace cs_native_presentation {
 static cs::PresentationFrame gate;
 static std::atomic_bool requested{false},legacyReady{false},oreReady{false};
-static std::atomic_bool revealed{false};
+static std::atomic_bool revealed{false},postWakeFrame{false};
 static std::atomic_uint32_t revealTime{0};
 static std::uint32_t clockMs() noexcept {
  return static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
   std::chrono::steady_clock::now().time_since_epoch()).count());
 }
-void clear() noexcept {gate.clear();}
+void clear() noexcept {gate.clear();postWakeFrame.store(false,std::memory_order_release);}
 void resetSession() noexcept {clear();revealed=false;revealTime=0;}
 void setRequested(bool on) noexcept {requested=on;if(!on)resetSession();}
-void publish(std::uint32_t serial) noexcept {
- if(requested.load(std::memory_order_relaxed))
-  gate.publish(serial,clockMs());
+void publish(std::uint32_t serial,bool postWake) noexcept {
+ if(requested.load(std::memory_order_relaxed)){
+  postWakeFrame.store(postWake,std::memory_order_release);gate.publish(serial,clockMs());
+ }
 }
 std::uint32_t cameraActive() noexcept {
  if(!requested.load(std::memory_order_relaxed))return 0;
@@ -45,7 +46,7 @@ std::uint32_t cameraActive() noexcept {
  try {
   auto client=ll::service::getClientInstance();
   auto* p=client?client->getLocalPlayer():nullptr;
-  if(!p||!p->isAlive()||!p->isSleeping()||!client->isWorldActive()||
+  if(!p||!p->isAlive()||(!p->isSleeping()&&!postWakeFrame.load(std::memory_order_acquire))||!client->isWorldActive()||
      !client->isPrimaryClient()||!client->hasLevel()||client->isExitingLevel()||client->isShowingPauseScreen()||
      client->isShowingDeathScreen()||client->isShowingServerForm()||client->isShowingLoadingScreen()||client->isShowingProgressScreen()||client->isShowingWorldProgressScreen()||client->isShowingRealmsProgressScreen()){
     clear();return 0;
@@ -58,9 +59,11 @@ std::uint32_t cameraActive() noexcept {
 // exact current screen identity. Never suppress an arbitrary sleep-named overlay.
 static bool bedName(std::string_view name) noexcept {return cs::exactBedScreen(name);}
 static bool uiActive() noexcept {return cameraActive()&&!revealed.load(std::memory_order_acquire);}
+static bool localSleeping() noexcept {try{auto c=ll::service::getClientInstance();auto* p=c?c->getLocalPlayer():nullptr;return p&&p->isSleeping();}catch(...){return false;}}
 template<class Scene> static bool isBedScene(Scene const& scene) noexcept {
  try {
   auto name=scene.getScreenName();
+  if(!localSleeping())return false;
   if(bedName(name))return true;
   auto client=ll::service::getClientInstance();
   return client&&client->isInBedScreen()&&!name.empty()&&name!="hud_screen"&&cs::sleepScreenAllows(name)&&name==client->getScreenName();
@@ -94,7 +97,7 @@ LL_TYPE_INSTANCE_HOOK(SleepOreView,ll::memory::HookPriority::Lowest,OreUI::Scene
 // cameraActive(); controller/touch can then use the restored native controls.
 // A short debounce also consumes the matching release/raw event.
 template<class Scene> static bool consumeHiddenInput(Scene const& scene,bool backendReady,bool activation) noexcept {
- if(!backendReady||!cameraActive()||!isBedScene(scene))return false;
+ if(!backendReady||!localSleeping()||!cameraActive()||!isBedScene(scene))return false;
  if(revealed.load(std::memory_order_acquire))
   return std::uint32_t(clockMs()-revealTime.load(std::memory_order_relaxed))<250u;
  if(activation){revealTime=clockMs();revealed.store(true,std::memory_order_release);}

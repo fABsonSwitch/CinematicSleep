@@ -34,5 +34,18 @@ int main(){
  ViewRecovery stable;for(int round=0;round<30;++round){for(int i=0;i<8;++i)stable.missed(round);for(int i=0;i<120;++i)stable.matched();}assert(!stable.failed());
  auto run=[&](int fps){SleepOrbit s;s.frame(0,1,false,true,bed,p,cfg);s.frame(1,1,true,true,bed,p,cfg);std::optional<Pose> result;for(int i=1;i<=fps*2;++i)result=s.frame(1.+double(i)/fps,1,true,true,bed,p,cfg);return *result;};
  auto a=run(30);for(int fps:{60,120,144}){auto b=run(fps);assert(std::abs(a.eye.x-b.eye.x)<1e-8&&std::abs(a.eye.z-b.eye.z)<1e-8);}
+ // Post-wake hold requires corroboration and a positive configured duration.
+ assert(morningAfter(9*24000+13000,10*24000));assert(!morningAfter(9*24000+13000,9*24000+14000));assert(!morningAfter(9*24000+13000,11*24000));assert(!morningAfter(-1,24000));
+ Settings ext=cfg;ext.postWakeHold=10;ext.complete360=true;ext.exit=1;ext.entry=0;ext.speed=20;
+ SleepOrbit shot;shot.frame(0,1,false,true,bed,p,ext);assert(shot.frame(1,1,true,true,bed,p,ext));
+ for(int i=1;i<=120;++i)assert(shot.frame(1.+i/60.,1,true,true,bed,p,ext));
+ auto w=shot.frame(3.,1,false,true,bed,p,ext,false,false,true);assert(w&&shot.postWake());
+ auto end=shot.frame(12.99,1,false,true,{99,64,99},p,ext);assert(end&&shot.postWake());
+ Pose moved{{10,65,20},0,0,70};auto returning=shot.frame(13.5,1,false,true,bed,moved,ext);assert(returning&&shot.postWake());
+ assert(!shot.frame(14.01,1,false,true,bed,moved,ext)&&!shot.active());
+ SleepOrbit cancel;cancel.frame(0,1,false,true,bed,p,ext);cancel.frame(1,1,true,true,bed,p,ext);assert(!cancel.frame(2,1,false,true,bed,p,ext));
+ SleepOrbit interrupted;interrupted.frame(0,1,false,true,bed,p,ext);interrupted.frame(1,1,true,true,bed,p,ext);assert(interrupted.frame(2,1,false,true,bed,p,ext,false,false,true));assert(!interrupted.frame(3,1,false,false,bed,p,ext));
+ SleepOrbit context;context.frame(0,1,false,true,bed,p,ext);context.frame(1,1,true,true,bed,p,ext);assert(context.frame(2,1,false,true,bed,p,ext,false,false,true));assert(!context.frame(3,2,false,true,bed,p,ext));
+ std::cout<<"PASS: verified morning-edge model, post-wake hold, return, cancellation and context cleanup\n";
  std::cout<<"PASS: independent simulated host/guest, 60-second wait, immediate local wake, same-day wake, cancel latch, context change, denied activation, equal-time orbit at 30/60/120/144 FPS\n";
 }

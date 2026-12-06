@@ -1,3 +1,6 @@
+# Dev9 candidate note
+ABI 1 serial is also published on a matched post-wake camera frame. Consumers must still validate world, menu and per-frame state. Actual bed-only input suppression is not extended. No server time is modified.
+
 # Dev8 ABI note
 ABI 1 retains the exact same two exports. The serial is nonzero only during the current matched native render frame; never interpret as day or compare to 1. A consumer outside that render transaction sees zero. A primary-client UI callback must query after the final view match. Day Counter v1.0.7 uses a bounded module reference and configured position. Runtime callback order and context availability still require live testing.
 

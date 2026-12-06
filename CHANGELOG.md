@@ -1,3 +1,7 @@
+## Dev9 candidate
+- Independent bounded post-wake camera hold, optional speed-limited complete orbit, live-pose return, explicit morning corroboration, static ModMenuBE controls and expanded presentation ABI lifetime.
+- Vanilla world time retained; gradual sunrise is not implemented pending safe native hook verification.
+
 # Dev8
 - Local world identity and primary client guards, native-confirmed late sleep observation, suspend/resume and bounded ongoing final-view recovery.
 - Publish only current matched frame; clear on frame exit. Preserve orbit geometry and normal sleep rules.

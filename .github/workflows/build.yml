@@ -23,12 +23,12 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Verify experimental source
+      - name: Verify Dev9 source
         shell: pwsh
         run: |
           $source = Get-Content src/Native.cpp -Raw
-          if (!$source.Contains('CinematicSleep-dev8-definitive-20261206') -or !$source.Contains('Experimental sleep view submitted') -or !$source.Contains('experimentalCamera')) {
-            throw 'Old diagnostic Native.cpp detected. Replace src/Native.cpp with the Dev 8 version.'
+          if (!$source.Contains('CinematicSleep-dev9-candidate-20261206') -or !$source.Contains('Cinematic sleep view submitted') -or !$source.Contains('experimentalCamera')) {
+            throw 'Old diagnostic Native.cpp detected. Expected Dev9 source.'
           }
       - uses: xmake-io/github-action-setup-xmake@3a1a5dddfc7fa625d9a698738334bf55655a861a
         with:
@@ -56,27 +56,28 @@ jobs:
               Get-Content $_.FullName -Tail 120
             }
           }
-      - name: Verify experimental build
+      - name: Verify Dev9 build
         shell: pwsh
         run: |
           $dll = Get-ChildItem bin/CinematicSleep -Filter *.dll -Recurse | Select-Object -First 1
-          if (!$dll) { throw 'Native experimental DLL missing' }
+          if (!$dll) { throw 'Native DLL missing' }
           $binary = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($dll.FullName))
-          if (!$binary.Contains('CinematicSleep-dev8-definitive-20261206') -or !$binary.Contains('Experimental sleep view submitted') -or !$binary.Contains('experimentalCamera') -or $binary.Contains('Diagnostic only: read-only sleep probe')) {
+          if (!$binary.Contains('CinematicSleep-dev9-candidate-20261206') -or !$binary.Contains('Cinematic sleep view submitted') -or !$binary.Contains('experimentalCamera') -or $binary.Contains('Diagnostic only: read-only sleep probe')) {
             throw 'Wrong DLL: the experimental camera implementation is missing.'
           }
           if (!(Test-Path bin/CinematicSleep/manifest.json)) { throw 'Manifest missing' }
           Copy-Item COPYING,COPYING.LESSER,NOTICE.txt bin/CinematicSleep/
-          'DEV8 DEFINITIVE MULTIPLAYER TEST. Working Dev6 camera baseline preserved. Native UI, fade, companion and multiplayer behavior require runtime testing.' | Set-Content bin/CinematicSleep/EXPERIMENTAL_ONLY.txt
+          'DEV9 CAMERA CANDIDATE. Native runtime, wake timing, font companion and shader behavior require live testing. Authoritative gradual sunrise is not implemented.' | Set-Content bin/CinematicSleep/RUNTIME_VALIDATION.txt
           $hash = (Get-FileHash $dll.FullName -Algorithm SHA256).Hash
-          "build=CinematicSleep-dev8-definitive-20261206`ncommit=$env:GITHUB_SHA`nsha256=$hash" | Set-Content bin/CinematicSleep/BUILD_ID.txt
+          "build=CinematicSleep-dev9-candidate-20261206`ncommit=$env:GITHUB_SHA`nsha256=$hash" | Set-Content bin/CinematicSleep/BUILD_ID.txt
           Get-ChildItem src,tests -Recurse -File | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize | Out-String -Width 300 | Set-Content bin/CinematicSleep/SOURCE_SHA256.txt
           Copy-Item config/settings.json bin/CinematicSleep/settings.example.json
+          Copy-Item modmenu.json bin/CinematicSleep/
           Copy-Item README.md,CHANGELOG.md bin/CinematicSleep/
           if (!$binary.Contains('csCinematicPresentationFrame') -or !$binary.Contains('csCinematicPresentationAbi') -or !$binary.Contains('Dev7 stock sleep camera fade suppressed')) { throw 'Dev7 presentation implementation missing' }
-      - name: Experimental camera artifact (not a release)
+      - name: Dev9 candidate artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: CinematicSleep-dev8-DEFINITIVE-windows-x64
+          name: CinematicSleep-dev9-DEFINITIVE-windows-x64
           path: bin/CinematicSleep/
           if-no-files-found: error
