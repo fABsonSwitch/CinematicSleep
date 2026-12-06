@@ -16,6 +16,7 @@
 #include "mc/client/gui/GuiData.h"
 #include "mc/deps/core/math/Color.h"
 #include "mc/client/gui/controls/renderers/HudVignetteRenderer.h"
+#include "mc/client/gui/controls/renderers/HudCursorRenderer.h"
 #include "mc/client/gui/screens/UIScene.h"
 #include "mc/client/gui/oreui/Scene.h"
 #include "mc/client/renderer/screen/MinecraftUIRenderContext.h"
@@ -32,7 +33,7 @@ static cs::PresentationFrame gate;
 static std::atomic_bool requested{false},legacyReady{false},oreReady{false};
 static std::atomic_bool revealed{false},inputArmed{false},postWakeFrame{false};
 static thread_local bool preparedSleep=false,preparedAfterWake=false;
-static bool vignetteInstalled=false,coverInstalled=false,legacyDrawInstalled=false,oreDrawInstalled=false;
+static bool vignetteInstalled=false,coverInstalled=false,legacyDrawInstalled=false,oreDrawInstalled=false,cursorInstalled=false;
 static std::atomic_uint32_t revealTime{0};
 static std::uint32_t clockMs() noexcept {
  return static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -89,6 +90,12 @@ static bool uiActive() noexcept {
 static bool postWakeHudActive() noexcept {
  if(preparedAfterWake)return requested.load(std::memory_order_relaxed)&&!(GetAsyncKeyState(VK_ESCAPE)&0x8000);
  return postWakeFrame.load(std::memory_order_acquire)&&cameraActive();
+}
+// Hide only the dedicated vanilla cursor on a scoped local cinematic frame.
+LL_TYPE_INSTANCE_HOOK(SleepCursor,ll::memory::HookPriority::Lowest,HudCursorRenderer,
+ &HudCursorRenderer::$render,void,::MinecraftUIRenderContext& ctx,::IClientInstance& client,::UIControl& owner,int pass){
+ if(client.isPrimaryClient()&&(preparedOrMatched()||postWakeHudActive()))return;
+ origin(ctx,client,owner,pass);
 }
 LL_TYPE_INSTANCE_HOOK(SleepVignette,ll::memory::HookPriority::Lowest,HudVignetteRenderer,
  &HudVignetteRenderer::$render,void,::MinecraftUIRenderContext& ctx,::IClientInstance& client,::UIControl& owner,int pass){
@@ -203,11 +210,12 @@ template<class Entries> static bool detachAll(Entries& entries) noexcept {
 }
 bool uninstall() noexcept {
  legacyReady=false;oreReady=false;resetSession();
- bool a=detachAll(legacyEntries),b=detachAll(oreEntries);bool v=true,l=true,o=true,c=true;
+ bool a=detachAll(legacyEntries),b=detachAll(oreEntries);bool v=true,l=true,o=true,c=true,h=true;
+ if(cursorInstalled){h=SleepCursor::unhook(true);if(h)cursorInstalled=false;}
  if(coverInstalled){c=SleepCover::unhook(true);if(c)coverInstalled=false;}
  if(vignetteInstalled){v=SleepVignette::unhook(true);if(v)vignetteInstalled=false;}
  if(legacyDrawInstalled){l=SleepLegacyView::unhook(true);if(l)legacyDrawInstalled=false;}
- if(oreDrawInstalled){o=SleepOreView::unhook(true);if(o)oreDrawInstalled=false;}return a&&b&&v&&l&&o&&c;
+ if(oreDrawInstalled){o=SleepOreView::unhook(true);if(o)oreDrawInstalled=false;}return a&&b&&v&&l&&o&&c&&h;
 }
 static constexpr std::array legacySymbols={
  ::ll::memory::SymbolView{"?handleButtonPress@UIScene@@UEAAXIW4FocusImpact@@@Z"},
@@ -234,12 +242,14 @@ template<class Entries> static bool attachAll(Entries& entries) noexcept {
  catch(...){detachAll(entries);return false;}
 }
 bool install() noexcept {
- if(legacyReady.load()||oreReady.load()||vignetteInstalled||coverInstalled||legacyDrawInstalled||oreDrawInstalled)return true;
+ if(legacyReady.load()||oreReady.load()||vignetteInstalled||coverInstalled||legacyDrawInstalled||oreDrawInstalled||cursorInstalled)return true;
  try{
   std::array<void*,4> legacy{},ore{};
   bool l=resolveUnique(legacySymbols,legacy),o=resolveUnique(oreSymbols,ore);
   if(l&&o)for(auto* a:legacy)for(auto* b:ore)if(a==b){l=false;o=false;}
   try{vignetteInstalled=SleepVignette::hook(true)==0;}catch(...){}
+  try{cursorInstalled=SleepCursor::hook(true)==0;}catch(...){}
+  ll::mod::NativeMod::current()->getLogger().info("Dedicated cinematic HUD cursor hook={}",cursorInstalled);
    try{coverInstalled=SleepCover::hook(true)==0;}catch(...){}
   try{legacyDrawInstalled=SleepLegacyView::hook(true)==0;}catch(...){}
   try{oreDrawInstalled=SleepOreView::hook(true)==0;}catch(...){}
@@ -248,7 +258,7 @@ bool install() noexcept {
   ll::mod::NativeMod::current()->getLogger().info("Dev8 presentation: legacy bed UI={} OreUI bed UI={}; camera ABI independent.",legacyReady.load(),oreReady.load());
    ll::mod::NativeMod::current()->getLogger().info("Sleep HUD vignette hook={} screen fill={}",vignetteInstalled,coverInstalled);
   ll::mod::NativeMod::current()->getLogger().info("Independent bed draw hooks: legacy={} OreUI={}",legacyDrawInstalled,oreDrawInstalled);
-   return legacyReady.load()||oreReady.load()||vignetteInstalled||coverInstalled||legacyDrawInstalled||oreDrawInstalled;
+   return legacyReady.load()||oreReady.load()||vignetteInstalled||coverInstalled||legacyDrawInstalled||oreDrawInstalled||cursorInstalled;
  }catch(...){uninstall();return false;}
 }
 // Stable ABI 1: optional consumer calls on the primary client render thread,
