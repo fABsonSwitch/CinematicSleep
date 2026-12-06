@@ -26,6 +26,11 @@
 #include "mc/client/game/ClientInstance.h"
 #include "mc/client/player/LocalPlayer.h"
 #include "mc/client/input/ClientMoveInputHandler.h"
+#include "mc/client/input/ClientInputHandler.h"
+#include "mc/deps/input/InputHandler.h"
+#include "mc/world/gamemode/GameMode.h"
+#include "mc/world/gamemode/SurvivalMode.h"
+#include "mc/world/gamemode/InteractionResult.h"
 #include "mc/entity/components/MoveInputComponent.h"
 #include "mc/world/level/Level.h"
 #include "mc/world/level/dimension/Dimension.h"
@@ -175,6 +180,75 @@ LL_TYPE_INSTANCE_HOOK(SleepTurnDelta,ll::memory::HookPriority::Normal,LocalPlaye
  &LocalPlayer::_applyTurnDelta,void,::Vec2 const& delta){
  if(inputLocked(this))return;
  origin(delta);
+}
+// Scope the vanilla gameplay gate to the native input-dispatch call only.
+// Never permanently set client flags or intercept menu/escape input.
+LL_TYPE_INSTANCE_HOOK(SleepInputDispatch,ll::memory::HookPriority::Highest,InputHandler,
+ &InputHandler::tick,void,::IMinecraftGame* game,::IClientInstance& client,
+ ::Bedrock::NotNullNonOwnerPtr<::ControllerIDtoClientMap> const& map,bool multiple){
+ auto* p=client.getLocalPlayer();
+ if(!client.isPrimaryClient()||!inputLocked(p)||!client.isInGameInputEnabled()||
+    client.isShowingPauseScreen()||client.isShowingDeathScreen()||client.isExitingLevel()||!client.hasLevel()){
+  origin(game,client,map,multiple);return;
+ }
+ struct Restore {::IClientInstance& c;~Restore() noexcept {try{if(!c.isInGameInputEnabled())c.setInGameInputEnabled(true);}catch(...){}}} restore{client};
+ client.setInGameInputEnabled(false);
+ clearMovement(client);
+ origin(game,client,map,multiple);
+ clearMovement(client);
+}
+static bool lockedGameMode(::GameMode const& gm) noexcept {
+ try{auto c=ll::service::getClientInstance();auto* p=c?c->getLocalPlayer():nullptr;
+  ::Player const& owner=gm.mPlayer;
+  return p&&static_cast<::Player const*>(p)==&owner&&inputLocked(p);
+ }catch(...){return false;}
+}
+LL_TYPE_INSTANCE_HOOK(SleepAttack,ll::memory::HookPriority::Highest,SurvivalMode,
+ &SurvivalMode::$attack,bool,::Actor& entity,::Vec3 const& pos){
+ return !lockedGameMode(*this)&&origin(entity,pos);
+}
+LL_TYPE_INSTANCE_HOOK(SleepInteract,ll::memory::HookPriority::Highest,SurvivalMode,
+ &SurvivalMode::$interact,bool,::Actor& entity,::Vec3 const& pos,::HandSlot slot){
+ return !lockedGameMode(*this)&&origin(entity,pos,slot);
+}
+LL_TYPE_INSTANCE_HOOK(SleepUse,ll::memory::HookPriority::Highest,SurvivalMode,
+ &SurvivalMode::$useItem,bool,::ItemStack& item,::HandSlot slot){
+ return !lockedGameMode(*this)&&origin(item,slot);
+}
+LL_TYPE_INSTANCE_HOOK(SleepUseOn,ll::memory::HookPriority::Highest,SurvivalMode,
+ &SurvivalMode::$useItemOn,::InteractionResult,::ItemStack& item,::BlockPos const& at,uchar face,
+ ::Vec3 const& hit,::HandSlot slot,::Block const* block,bool first){
+ if(lockedGameMode(*this))return {false,false};
+ return origin(item,at,face,hit,slot,block,first);
+}
+LL_TYPE_INSTANCE_HOOK(SleepBreak,ll::memory::HookPriority::Highest,SurvivalMode,
+ &SurvivalMode::$startDestroyBlock,bool,::BlockPos const& pos,uchar face,bool& destroyed){
+ if(lockedGameMode(*this)){destroyed=false;return false;}
+ return origin(pos,face,destroyed);
+}
+LL_TYPE_INSTANCE_HOOK(SleepBaseUse,ll::memory::HookPriority::Highest,GameMode,
+ &GameMode::baseUseItem,bool,::ItemStack const& item,::HandSlot slot){
+ return !lockedGameMode(*this)&&origin(item,slot);
+}
+LL_TYPE_INSTANCE_HOOK(SleepBaseAttack,ll::memory::HookPriority::Highest,GameMode,
+ &GameMode::baseUseItemAsAttack,bool,::ItemStack const& item,::Vec3 const& aim,::HandSlot slot){
+ return !lockedGameMode(*this)&&origin(item,aim,slot);
+}
+struct ActionHook {int(*attach)();bool(*detach)();bool attached=false;};
+template<class H> static int attachAction(){return H::hook(true);}
+template<class H> static bool detachAction(){return H::unhook(true);}
+#define CS_ACTION(H) ActionHook{&attachAction<H>,&detachAction<H>,false}
+static std::array actionHooks={CS_ACTION(SleepInputDispatch),CS_ACTION(SleepAttack),CS_ACTION(SleepInteract),
+ CS_ACTION(SleepUse),CS_ACTION(SleepUseOn),CS_ACTION(SleepBreak),CS_ACTION(SleepBaseUse),CS_ACTION(SleepBaseAttack)};
+#undef CS_ACTION
+static unsigned installActions() noexcept {
+ unsigned n=0;for(auto& h:actionHooks){try{if(!h.attached)h.attached=h.attach()==0;if(h.attached)++n;}catch(...){}}
+ return n;
+}
+static bool uninstallActions() noexcept {
+ bool ok=true;for(auto it=actionHooks.rbegin();it!=actionHooks.rend();++it)if(it->attached){
+  try{if(it->detach())it->attached=false;else ok=false;}catch(...){ok=false;}
+ }return ok;
 }
 static CameraComponent* gameCamera(ClientInstance& client){
  auto registry=client.getCameraRegistry();if(!registry)return nullptr;
@@ -559,6 +633,7 @@ public:
    try{turnInstalled=SleepTurn::hook(true)==0;}catch(...){}
    try{turnDeltaInstalled=SleepTurnDelta::hook(true)==0;}catch(...){}
    mod.getLogger().info("Cinematic local input hooks: movement={} turn={} turnDelta={}",inputTickInstalled,turnInstalled,turnDeltaInstalled);
+   mod.getLogger().info("Cinematic gameplay input/action hooks: {}/{}",installActions(),actionHooks.size());
    mod.getLogger().info("Local sunrise renderer hook={}",skyInstalled);
    mod.getLogger().info("Cinematic first-person suppression hook={} parent pass={}",handInstalled,firstPersonPassInstalled);
    if(SleepFrame::hook(true)!=0){disable();mod.getLogger().error("Frame camera hook unavailable; disabled.");return true;}frameInstalled=true;
@@ -571,7 +646,7 @@ public:
   generation.fetch_add(1);enabled=true;
   mod.getLogger().info("Cinematic camera: camera={} presentationRequested={} extendedDuration={} complete360={}; native sunrise interception unavailable, vanilla world time retained.",experiment.load(),presentationRequested,settings.postWakeHold,settings.complete360);return true;
  }catch(...){disable();return false;}}
- bool disable(){enabled=false;releaseInput();safetyCancel=false;generation.fetch_add(1);cs_native_presentation::setRequested(false);bool ok=cs_native_presentation::uninstall();
+ bool disable(){enabled=false;releaseInput();safetyCancel=false;generation.fetch_add(1);cs_native_presentation::setRequested(false);bool ok=cs_native_presentation::uninstall();if(!uninstallActions())ok=false;
   if(turnDeltaInstalled){if(SleepTurnDelta::unhook(true))turnDeltaInstalled=false;else ok=false;}
   if(turnInstalled){if(SleepTurn::unhook(true))turnInstalled=false;else ok=false;}
   if(inputTickInstalled){if(SleepInputTick::unhook(true))inputTickInstalled=false;else ok=false;}
