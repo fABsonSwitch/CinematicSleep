@@ -32,7 +32,7 @@ class SleepOrbit {
  }
 public:
  bool active() const noexcept {return active_&&!paused_;}
- bool postWake() const noexcept {return active()&&postWake_;}
+ bool postWake() const noexcept {return active_&&postWake_;}
  void reset() noexcept {*this=SleepOrbit{};}
  void cancel() noexcept {active_=postWake_=false;cancelled_=true;pending_=false;}
  void suspend(double now) noexcept {paused_=true;last_=now;}
@@ -52,6 +52,7 @@ public:
     }else{endAwake(live);return {};}
    }
    if(!postWake_||!active_||cancelled_||!allowed){endAwake(live);return {};}
+   paused_=false; // a transient render miss must not permanently disable a valid awake orbit
    double t=now-wakeAt_;if(!std::isfinite(t)||t<0||t>=cfg_.postWakeHold+cfg_.exit){endAwake(live);return {};}
    if(t<cfg_.postWakeHold)shown_=postPose(t);
    else shown_=blend(postPose(cfg_.postWakeHold),live,cfg_.exit>0?smooth((t-cfg_.postWakeHold)/cfg_.exit):1.);

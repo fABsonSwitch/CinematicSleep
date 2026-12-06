@@ -46,6 +46,17 @@ int main(){
  SleepOrbit cancel;cancel.frame(0,1,false,true,bed,p,ext);cancel.frame(1,1,true,true,bed,p,ext);assert(!cancel.frame(2,1,false,true,bed,p,ext));
  SleepOrbit interrupted;interrupted.frame(0,1,false,true,bed,p,ext);interrupted.frame(1,1,true,true,bed,p,ext);assert(interrupted.frame(2,1,false,true,bed,p,ext,false,false,true));assert(!interrupted.frame(3,1,false,false,bed,p,ext));
  SleepOrbit context;context.frame(0,1,false,true,bed,p,ext);context.frame(1,1,true,true,bed,p,ext);assert(context.frame(2,1,false,true,bed,p,ext,false,false,true));assert(!context.frame(3,2,false,true,bed,p,ext));
+ // A sufficient extension with low original angular speed reaches exactly one full rotation.
+ Settings full=ext;full.speed=5;full.postWakeHold=30;
+ SleepOrbit circle;circle.frame(0,1,false,true,bed,p,full);auto begin=circle.frame(1,1,true,true,bed,p,full);assert(begin);
+ for(int i=1;i<=120;++i)assert(circle.frame(1.+i/60.,1,true,true,bed,p,full));
+ assert(circle.frame(3,1,false,true,bed,p,full,false,false,true));
+ circle.suspend(3.1);assert(circle.postWake());assert(circle.frame(3.2,1,false,true,bed,p,full)&&circle.postWake());
+ auto complete=circle.frame(33,1,false,true,bed,p,full);assert(complete);
+ assert(std::abs(complete->eye.x-begin->eye.x)<1e-6&&std::abs(complete->eye.z-begin->eye.z)<1e-6);
+ auto runExtended=[&](int fps){SleepOrbit q;q.frame(0,1,false,true,bed,p,full);q.frame(1,1,true,true,bed,p,full);for(int i=1;i<=fps*2;++i)q.frame(1.+double(i)/fps,1,true,true,bed,p,full);q.frame(3,1,false,true,bed,p,full,false,false,true);std::optional<Pose> v;for(int i=1;i<=fps*15;++i)v=q.frame(3.+double(i)/fps,1,false,true,bed,p,full);return *v;};
+ auto e30=runExtended(30);for(int fps:{60,120,144}){auto e=runExtended(fps);assert(std::abs(e.eye.x-e30.eye.x)<1e-6&&std::abs(e.eye.z-e30.eye.z)<1e-6);}
+ std::cout<<"PASS: full orbit with sufficient duration, transient post-wake recovery, equal-time extended paths\n";
  std::cout<<"PASS: verified morning-edge model, post-wake hold, return, cancellation and context cleanup\n";
  std::cout<<"PASS: independent simulated host/guest, 60-second wait, immediate local wake, same-day wake, cancel latch, context change, denied activation, equal-time orbit at 30/60/120/144 FPS\n";
 }

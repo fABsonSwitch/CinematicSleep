@@ -275,7 +275,8 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
    auto* camera=gameCamera(*client);auto t=now();
    bool escape=(sleeping||waking||state.orbit.postWake())&&(GetAsyncKeyState(VK_ESCAPE)&0x8000);
    if(escape){state.orbit.cancel();state.failed=true;cs_native_presentation::clear();}
-   bool screenOK=sleeping?safeScreen(*client):(!client->isShowingMenu()&&safeScreen(*client));
+   bool const shot=sleeping||waking||state.orbit.postWake();
+   bool screenOK=!shot||(sleeping?safeScreen(*client):(!client->isShowingMenu()&&safeScreen(*client)));
    if(sleeping&&!screenOK){state.orbit.suspend(t);state.recovery.interrupted();}
    if(!camera){
     if(sleeping){state.orbit.suspend(t);if(screenOK&&state.recovery.allowed(t))state.recovery.missed(t);}
@@ -372,10 +373,15 @@ public:
  bool load(){mod.getLogger().info("Build identity: {}",BuildId);try{auto path=mod.getConfigDir()/"settings.json";if(std::filesystem::exists(path)){
   std::ifstream in(path);auto j=nlohmann::json::parse(in);configured=j.value("enabled",false);probeSleep=j.value("probeSleep",true);experiment=j.value("experimentalCamera",false);presentationRequested=j.value("cinematicPresentation",true);presentationConfigured=presentationRequested;
   settings.radius=j.value("radius",35.);settings.height=j.value("height",20.);settings.speed=j.value("speed",5.);settings.entry=j.value("entry",1.);settings.clockwise=j.value("clockwise",true);settings.targetOffset=j.value("targetOffset",0.);settings.postWakeHold=j.value("extendedDuration",0.);settings.complete360=j.value("complete360",false);settings.normalize();
-  if(!j.contains("extendedDuration")||!j.contains("complete360")){
-   if(!j.contains("extendedDuration"))j["extendedDuration"]=0.;if(!j.contains("complete360"))j["complete360"]=false;
-   auto tmp=path;tmp+=L".dev9.tmp";std::ofstream out(tmp);out<<j.dump(2);out.close();
-   if(!out||!MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){std::error_code ec;std::filesystem::remove(tmp,ec);mod.getLogger().warn("New settings not saved; existing file preserved.");}
+  nlohmann::json defaults={{"enabled",false},{"probeSleep",true},{"experimentalCamera",false},{"cinematicPresentation",true},{"radius",35.},{"height",20.},{"speed",5.},{"entry",1.},{"clockwise",true},{"targetOffset",0.},{"extendedDuration",0.},{"complete360",false}};
+  bool migrate=false;for(auto i=defaults.begin();i!=defaults.end();++i)if(!j.contains(i.key())){j[i.key()]=i.value();migrate=true;}
+  if(migrate){
+   std::error_code ec;auto backup=path;backup+=L".pre-dev9.bak";
+   if(!std::filesystem::exists(backup,ec)&&!ec)std::filesystem::copy_file(path,backup,std::filesystem::copy_options::none,ec);
+   if(!ec){
+    auto tmp=path;tmp+=L".dev9.tmp";std::ofstream out(tmp);out<<j.dump(2);out.close();
+    if(!out||!MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){std::filesystem::remove(tmp,ec);mod.getLogger().warn("New settings not saved; existing file preserved.");}
+   }else mod.getLogger().warn("Settings backup failed; existing file preserved.");
   }
  }else{std::filesystem::create_directories(path.parent_path());std::ofstream out(path);out<<nlohmann::json{{"enabled",false},{"probeSleep",true},{"experimentalCamera",false},{"cinematicPresentation",true},{"radius",35.},{"height",20.},{"speed",5.},{"entry",1.},{"clockwise",true},{"targetOffset",0.},{"extendedDuration",0.},{"complete360",false}}.dump(2);}
  mod.getLogger().info("Settings: path={} enabled={} probeSleep={} experimentalCamera={}",path.string(),configured,probeSleep.load(),experiment.load());
