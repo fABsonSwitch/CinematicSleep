@@ -25,6 +25,8 @@
 #include "ll/api/service/TargetedBedrock.h"
 #include "mc/client/game/ClientInstance.h"
 #include "mc/client/player/LocalPlayer.h"
+#include "mc/client/input/ClientMoveInputHandler.h"
+#include "mc/entity/components/MoveInputComponent.h"
 #include "mc/world/level/Level.h"
 #include "mc/world/level/dimension/Dimension.h"
 #include "mc/client/game/IClientInstance.h"
@@ -68,6 +70,15 @@ static std::atomic_uint32_t presentationSerial{0};
 static thread_local std::uint32_t frameSerial=0;
 static auto& logger(){return ll::mod::NativeMod::current()->getLogger();}
 static double now(){return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();}
+// Local input lease survives only between successfully matched render frames.
+static std::atomic<LocalPlayer const*> inputOwner{nullptr};
+static std::atomic<double> inputDeadline{0.};
+static std::atomic_bool safetyCancel{false};
+static void releaseInput() noexcept {inputDeadline.store(0.);inputOwner.store(nullptr);}
+static bool inputLocked(LocalPlayer const* p) noexcept {
+ return enabled.load()&&p&&inputOwner.load()==p&&now()<inputDeadline.load()&&!(GetAsyncKeyState(VK_ESCAPE)&0x8000);
+}
+static void renewInput(LocalPlayer const* p) noexcept {inputOwner.store(p);inputDeadline.store(now()+.25);}
 static cs::Settings readCameraSettings(nlohmann::json const& j){
  cs::Settings c;c.radius=j.value("radius",35.);c.height=j.value("height",20.);c.speed=j.value("speed",5.);c.entry=j.value("entry",1.);
  c.clockwise=j.value("clockwise",true);c.targetOffset=j.value("targetOffset",0.);c.postWakeHold=j.value("extendedDuration",0.);c.complete360=j.value("complete360",false);c.normalize();return c;
@@ -107,7 +118,8 @@ struct LocalState {
  LocalPlayer const* player{}; void const* world{}; cs::ViewRecovery recovery; bool seen{},sleeping{},failed{},firstMatch{},moving{},denied{};
  unsigned missed{},attempts{}; bool viewReached{},viewMatched{},fadeObserved{},fadeMissLogged{},recoveryLogged{}; double started{},wakeObservedAt{}; std::int64_t initialSleepTime{-1}; bool morningSeen{},wakePending{};
  cs::Sunrise sunrise; bool sunriseStarted{},sunrisePending{}; double bedEntered{},lastAwakeAt{-10.}; std::int64_t lastAwakeTime{-1};
- void reset(){*this=LocalState{};}
+ int lastHealth=-1; cs::Vec wakePosition{}; bool wakePositionValid=false;
+ void reset(){releaseInput();safetyCancel=false;*this=LocalState{};}
 };
 thread_local LocalState state;
 static thread_local Dimension const* skyDimension=nullptr;
@@ -129,6 +141,40 @@ static bool safeScreen(ClientInstance& c) {
  if(c.isShowingPauseScreen()||c.isShowingDeathScreen()||c.isShowingServerForm()||
     c.isShowingLoadingScreen()||c.isShowingProgressScreen()||c.isShowingWorldProgressScreen()||c.isShowingRealmsProgressScreen())return false;
  return cs::sleepScreenAllows(c.getScreenName())&&cs::sleepScreenAllows(c.getTopScreenName());
+}
+// Only local input is cleared; player position, damage and server state are unchanged.
+static void clearMovement(IClientInstance& c) noexcept {
+ try{
+  auto* m=ClientMoveInputHandler::getMoveInput(c);if(!m)return;
+  m->mInputState->mFlagValues.get()={};m->mRawInputState->mFlagValues.get()={};
+  m->mInputState->mAnalogMoveVector.get()={};m->mRawInputState->mAnalogMoveVector.get()={};
+  m->mMove.get()={};m->mLookDelta.get()={};
+  using F=MoveInputComponent::Flag;
+  for(auto flag:{F::Sneaking,F::Sprinting,F::WantUp,F::WantDown,F::Jumping,F::AutoJumpingInWater})
+   m->mFlagValues->set(static_cast<unsigned>(flag),false);
+ }catch(...){}
+}
+LL_TYPE_INSTANCE_HOOK(SleepInputTick,ll::memory::HookPriority::Normal,LocalPlayer,
+ &LocalPlayer::$normalTick,void){
+ auto c=ll::service::getClientInstance();
+ bool lock=c&&c->getLocalPlayer()==this&&inputLocked(this);
+ int health=lock?getHealth():-1;
+ if(lock)clearMovement(*c);
+ origin();
+ if(lock){
+  if(!isAlive()||getHealth()<health){safetyCancel=true;releaseInput();}
+  else if(inputLocked(this))clearMovement(*c);
+ }
+}
+LL_TYPE_INSTANCE_HOOK(SleepTurn,ll::memory::HookPriority::Normal,LocalPlayer,
+ &LocalPlayer::localPlayerTurn,void,::Vec2 const& delta){
+ if(inputLocked(this))return;
+ origin(delta);
+}
+LL_TYPE_INSTANCE_HOOK(SleepTurnDelta,ll::memory::HookPriority::Normal,LocalPlayer,
+ &LocalPlayer::_applyTurnDelta,void,::Vec2 const& delta){
+ if(inputLocked(this))return;
+ origin(delta);
 }
 static CameraComponent* gameCamera(ClientInstance& client){
  auto registry=client.getCameraRegistry();if(!registry)return nullptr;
@@ -329,6 +375,9 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
    auto id=static_cast<std::uint64_t>(p->getRuntimeID().rawID);auto dim=static_cast<int>(p->getDimensionId());auto gen=generation.load();
    if(state.gen!=gen||state.player!=p||state.world!=&p->getLevel()||state.id!=id||state.dim!=dim){state.reset();cs_native_presentation::resetSession();state.gen=gen;state.player=p;state.world=&p->getLevel();state.id=id;state.dim=dim;}
    bool sleeping=p->isSleeping();
+    auto health=p->getHealth();
+    bool const hurt=state.lastHealth>=0&&health<state.lastHealth;
+    state.lastHealth=health;
    bool waking=state.seen&&state.sleeping&&!sleeping;
    auto const clockNow=now();
    bool const rememberAwake=!sleeping&&!waking&&clockNow-state.lastAwakeAt>=1.;
@@ -336,6 +385,7 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
    if(rememberAwake){state.lastAwakeTime=sampleTime;state.lastAwakeAt=clockNow;}
    if(sleeping&&state.initialSleepTime>=0&&cs::morningAfter(state.initialSleepTime,sampleTime))state.morningSeen=true;
    if(waking){
+      auto at=p->getPosition();state.wakePosition={at.x,at.y,at.z};state.wakePositionValid=true;
      refreshCameraSettings(now(),true);
      state.wakeObservedAt=now();state.wakePending=settings.postWakeHold>0&&!state.failed&&state.orbit.ownsShot();
      state.sunrisePending=smoothSunrise&&dim==0&&!state.sunriseStarted;
@@ -360,7 +410,13 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
    }
    auto* camera=gameCamera(*client);auto t=now();
    bool escape=(sleeping||waking||state.wakePending||state.orbit.postWake())&&(GetAsyncKeyState(VK_ESCAPE)&0x8000);
-   if(escape){state.wakePending=false;state.orbit.cancel();state.failed=true;cs_native_presentation::clear();}
+   bool danger=safetyCancel.exchange(false)||(hurt&&(sleeping||waking||state.orbit.postWake()||state.wakePending));
+    if(!sleeping&&state.wakePositionValid&&(state.orbit.postWake()||state.wakePending)){
+     auto at=p->getPosition();auto a=state.wakePosition;
+     danger=danger||std::hypot(double(at.x)-a.x,double(at.z)-a.z)>2.0||std::abs(double(at.y)-a.y)>2.0;
+    }
+    if(danger){state.wakePending=false;state.orbit.cancel();state.failed=true;releaseInput();cs_native_presentation::clear();logger().warn("Cinematic cancelled: local player hurt or displaced; normal controls restored.");}
+    if(escape){state.wakePending=false;state.orbit.cancel();state.failed=true;releaseInput();cs_native_presentation::clear();}
    bool const shot=sleeping||waking||state.wakePending||state.orbit.postWake();
    bool screenOK=!shot||safeScreen(*client);
    if(!smoothSunrise||dim!=0||escape||state.failed||(!screenOK&&shot)){
@@ -394,7 +450,7 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
    if(state.failed&&!escape&&!state.recoveryLogged){state.recoveryLogged=true;logger().warn("Dev8 camera recovery exhausted; vanilla retained until wake.");}
   }
  }catch(...){activeScope=nullptr;scope.reset();submitted.reset();state.orbit.cancel();if(!state.failed){state.failed=true;logger().warn("Early camera application failed; vanilla retained.");}}
- if(!submitted||state.failed)cs_native_presentation::clear();
+ if(!submitted||state.failed){releaseInput();cs_native_presentation::clear();}
  // A single original render call. Fade scope is independent of camera ownership
  // and restores on every exit; it never changes the underlying sleep animation.
  {
@@ -408,7 +464,7 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
   origin(partialTick);
   activeFade=nullptr;
  }
- if(submitted){if(state.viewMatched)state.recovery.matched();else{state.recovery.missed(now());state.orbit.suspend(now());if(state.recovery.failed()){state.failed=true;state.orbit.cancel();}}}
+ if(submitted){if(state.viewMatched&&!state.failed){state.recovery.matched();renewInput(state.player);}else{releaseInput();state.recovery.missed(now());state.orbit.suspend(now());if(state.recovery.failed()){state.failed=true;state.orbit.cancel();}}}
  // End the current frame's authority even after a previously successful orbit.
  cs_native_presentation::clear();
  submitted.reset();activeScope=nullptr;scope.reset();guard.completed=true;
@@ -469,7 +525,7 @@ LL_TYPE_INSTANCE_HOOK(SleepObserver,ll::memory::HookPriority::Normal,LevelRender
  }catch(...){obs={};}
 }
 class Mod{
-  ll::mod::NativeMod& mod=*ll::mod::NativeMod::current();bool configured=false,frameInstalled=false,viewInstalled=false,observerInstalled=false,handInstalled=false,firstPersonPassInstalled=false,skyInstalled=false,presentationRequested=true;
+  ll::mod::NativeMod& mod=*ll::mod::NativeMod::current();bool configured=false,frameInstalled=false,viewInstalled=false,observerInstalled=false,handInstalled=false,firstPersonPassInstalled=false,skyInstalled=false,presentationRequested=true,inputTickInstalled=false,turnInstalled=false,turnDeltaInstalled=false;
 public:
  static Mod& instance(){static Mod m;return m;}
  bool load(){mod.getLogger().info("Build identity: {}",BuildId);try{auto path=mod.getConfigDir()/"settings.json";settingsPath=path;if(std::filesystem::exists(path)){
@@ -499,6 +555,10 @@ public:
    handInstalled=SleepFirstPerson::hook(true)==0;
    firstPersonPassInstalled=SleepFirstPersonPass::hook(true)==0;
    skyInstalled=SleepSkyTime::hook(true)==0;
+   try{inputTickInstalled=SleepInputTick::hook(true)==0;}catch(...){}
+   try{turnInstalled=SleepTurn::hook(true)==0;}catch(...){}
+   try{turnDeltaInstalled=SleepTurnDelta::hook(true)==0;}catch(...){}
+   mod.getLogger().info("Cinematic local input hooks: movement={} turn={} turnDelta={}",inputTickInstalled,turnInstalled,turnDeltaInstalled);
    mod.getLogger().info("Local sunrise renderer hook={}",skyInstalled);
    mod.getLogger().info("Cinematic first-person suppression hook={} parent pass={}",handInstalled,firstPersonPassInstalled);
    if(SleepFrame::hook(true)!=0){disable();mod.getLogger().error("Frame camera hook unavailable; disabled.");return true;}frameInstalled=true;
@@ -511,7 +571,10 @@ public:
   generation.fetch_add(1);enabled=true;
   mod.getLogger().info("Cinematic camera: camera={} presentationRequested={} extendedDuration={} complete360={}; native sunrise interception unavailable, vanilla world time retained.",experiment.load(),presentationRequested,settings.postWakeHold,settings.complete360);return true;
  }catch(...){disable();return false;}}
- bool disable(){enabled=false;generation.fetch_add(1);cs_native_presentation::setRequested(false);bool ok=cs_native_presentation::uninstall();
+ bool disable(){enabled=false;releaseInput();safetyCancel=false;generation.fetch_add(1);cs_native_presentation::setRequested(false);bool ok=cs_native_presentation::uninstall();
+  if(turnDeltaInstalled){if(SleepTurnDelta::unhook(true))turnDeltaInstalled=false;else ok=false;}
+  if(turnInstalled){if(SleepTurn::unhook(true))turnInstalled=false;else ok=false;}
+  if(inputTickInstalled){if(SleepInputTick::unhook(true))inputTickInstalled=false;else ok=false;}
   if(skyInstalled){if(SleepSkyTime::unhook(true))skyInstalled=false;else ok=false;}
   if(firstPersonPassInstalled){if(SleepFirstPersonPass::unhook(true))firstPersonPassInstalled=false;else ok=false;}
   if(handInstalled){if(SleepFirstPerson::unhook(true))handInstalled=false;else ok=false;}
