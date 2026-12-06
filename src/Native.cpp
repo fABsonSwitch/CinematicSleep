@@ -57,7 +57,7 @@
 #pragma comment(lib,"version.lib")
 namespace cs_native {
 std::atomic<bool> enabled=false, probeSleep=true, experiment=false, presentationConfigured=true;
-constexpr char BuildId[]="CinematicSleep-dev9-sleep-render-r3";
+constexpr char BuildId[]="CinematicSleep-dev9-stability-r4";
 cs::Settings settings{}; // primary render thread after startup
 static std::filesystem::path settingsPath;
 static std::optional<std::filesystem::file_time_type> settingsStamp;
@@ -245,7 +245,9 @@ struct ActionHook {int(*attach)();bool(*detach)();bool attached=false;};
 template<class H> static int attachAction(){return H::hook(true);}
 template<class H> static bool detachAction(){return H::unhook(true);}
 #define CS_ACTION(H) ActionHook{&attachAction<H>,&detachAction<H>,false}
-static std::array actionHooks={CS_ACTION(SleepInputDispatch),CS_ACTION(SleepAttack),CS_ACTION(SleepInteract),
+// Do not toggle the client-wide input-enable state inside the dispatch call.
+// Keep local GameMode guards; input dispatch remains native, including bed/wake lifecycle.
+static std::array actionHooks={CS_ACTION(SleepAttack),CS_ACTION(SleepInteract),
  CS_ACTION(SleepUse),CS_ACTION(SleepUseOn),CS_ACTION(SleepBreak),CS_ACTION(SleepBaseUse),CS_ACTION(SleepBaseAttack)};
 #undef CS_ACTION
 static unsigned installActions() noexcept {
@@ -636,7 +638,8 @@ public:
    handInstalled=SleepFirstPerson::hook(true)==0;
    firstPersonPassInstalled=SleepFirstPersonPass::hook(true)==0;
    skyInstalled=SleepSkyTime::hook(true)==0;
-   try{skyLocalInstalled=SleepSkyLocalTime::hook(true)==0;}catch(...){}
+   // Keep the previously tested explicit-time sky hook only; no overloaded getter recursion.
+   skyLocalInstalled=false;
    try{inputTickInstalled=SleepInputTick::hook(true)==0;}catch(...){}
    try{turnInstalled=SleepTurn::hook(true)==0;}catch(...){}
    try{turnDeltaInstalled=SleepTurnDelta::hook(true)==0;}catch(...){}
@@ -652,7 +655,7 @@ public:
    else mod.getLogger().info("Cinematic presentation hooks installed; live sleep UI verification required.");
   }
   generation.fetch_add(1);enabled=true;
-  mod.getLogger().info("Cinematic camera: camera={} presentationRequested={} extendedDuration={} complete360={}; native sunrise interception unavailable, vanilla world time retained.",experiment.load(),presentationRequested,settings.postWakeHold,settings.complete360);return true;
+  mod.getLogger().info("Cinematic camera: camera={} presentationRequested={} extendedDuration={} complete360={}; visual sunrise is renderer-only; vanilla world time retained.",experiment.load(),presentationRequested,settings.postWakeHold,settings.complete360);return true;
  }catch(...){disable();return false;}}
  bool disable(){enabled=false;releaseInput();safetyCancel=false;generation.fetch_add(1);cs_native_presentation::setRequested(false);bool ok=cs_native_presentation::uninstall();if(!uninstallActions())ok=false;
   if(turnDeltaInstalled){if(SleepTurnDelta::unhook(true))turnDeltaInstalled=false;else ok=false;}
