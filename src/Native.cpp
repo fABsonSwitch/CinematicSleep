@@ -137,6 +137,13 @@ LL_TYPE_INSTANCE_HOOK(SleepSkyTime,ll::memory::HookPriority::Normal,Dimension,
  }
  return origin(time,partialTick);
 }
+// Native rendering can use the one-argument getter directly rather than
+// dispatching through the two-argument virtual. Keep the same render-thread scope.
+LL_TYPE_INSTANCE_HOOK(SleepSkyLocalTime,ll::memory::HookPriority::Normal,Dimension,
+ ll::memory::unchecked(static_cast<float (Dimension::*)(float) const>(&Dimension::getTimeOfDay)),float,float partialTick){
+ if(skyDimension==this)return getTimeOfDay(visualSkyTime,partialTick);
+ return origin(partialTick);
+}
 thread_local std::optional<cs::Pose> submitted;
 using CameraComponent=MinecraftCamera::CameraComponent;
 static bool validClient(ClientInstance& c) {
@@ -599,7 +606,7 @@ LL_TYPE_INSTANCE_HOOK(SleepObserver,ll::memory::HookPriority::Normal,LevelRender
  }catch(...){obs={};}
 }
 class Mod{
-  ll::mod::NativeMod& mod=*ll::mod::NativeMod::current();bool configured=false,frameInstalled=false,viewInstalled=false,observerInstalled=false,handInstalled=false,firstPersonPassInstalled=false,skyInstalled=false,presentationRequested=true,inputTickInstalled=false,turnInstalled=false,turnDeltaInstalled=false;
+  ll::mod::NativeMod& mod=*ll::mod::NativeMod::current();bool configured=false,frameInstalled=false,viewInstalled=false,observerInstalled=false,handInstalled=false,firstPersonPassInstalled=false,skyInstalled=false,skyLocalInstalled=false,presentationRequested=true,inputTickInstalled=false,turnInstalled=false,turnDeltaInstalled=false;
 public:
  static Mod& instance(){static Mod m;return m;}
  bool load(){mod.getLogger().info("Build identity: {}",BuildId);try{auto path=mod.getConfigDir()/"settings.json";settingsPath=path;if(std::filesystem::exists(path)){
@@ -629,12 +636,13 @@ public:
    handInstalled=SleepFirstPerson::hook(true)==0;
    firstPersonPassInstalled=SleepFirstPersonPass::hook(true)==0;
    skyInstalled=SleepSkyTime::hook(true)==0;
+   try{skyLocalInstalled=SleepSkyLocalTime::hook(true)==0;}catch(...){}
    try{inputTickInstalled=SleepInputTick::hook(true)==0;}catch(...){}
    try{turnInstalled=SleepTurn::hook(true)==0;}catch(...){}
    try{turnDeltaInstalled=SleepTurnDelta::hook(true)==0;}catch(...){}
    mod.getLogger().info("Cinematic local input hooks: movement={} turn={} turnDelta={}",inputTickInstalled,turnInstalled,turnDeltaInstalled);
    mod.getLogger().info("Cinematic gameplay input/action hooks: {}/{}",installActions(),actionHooks.size());
-   mod.getLogger().info("Local sunrise renderer hook={}",skyInstalled);
+   mod.getLogger().info("Local sunrise renderer hooks: explicitTime={} localTime={}",skyInstalled,skyLocalInstalled);
    mod.getLogger().info("Cinematic first-person suppression hook={} parent pass={}",handInstalled,firstPersonPassInstalled);
    if(SleepFrame::hook(true)!=0){disable();mod.getLogger().error("Frame camera hook unavailable; disabled.");return true;}frameInstalled=true;
   }
@@ -650,6 +658,7 @@ public:
   if(turnDeltaInstalled){if(SleepTurnDelta::unhook(true))turnDeltaInstalled=false;else ok=false;}
   if(turnInstalled){if(SleepTurn::unhook(true))turnInstalled=false;else ok=false;}
   if(inputTickInstalled){if(SleepInputTick::unhook(true))inputTickInstalled=false;else ok=false;}
+  if(skyLocalInstalled){if(SleepSkyLocalTime::unhook(true))skyLocalInstalled=false;else ok=false;}
   if(skyInstalled){if(SleepSkyTime::unhook(true))skyInstalled=false;else ok=false;}
   if(firstPersonPassInstalled){if(SleepFirstPersonPass::unhook(true))firstPersonPassInstalled=false;else ok=false;}
   if(handInstalled){if(SleepFirstPerson::unhook(true))handInstalled=false;else ok=false;}
