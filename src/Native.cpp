@@ -299,7 +299,7 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
   origin(partialTick);
   activeFade=nullptr;
  }
- if(submitted&&!state.viewMatched){state.recovery.missed(now());state.orbit.suspend(now());if(state.recovery.failed()){state.failed=true;state.orbit.cancel();}}
+ if(submitted){if(state.viewMatched)state.recovery.matched();else{state.recovery.missed(now());state.orbit.suspend(now());if(state.recovery.failed()){state.failed=true;state.orbit.cancel();}}}
  // End the current frame's authority even after a previously successful orbit.
  cs_native_presentation::clear();
  submitted.reset();activeScope=nullptr;scope.reset();guard.completed=true;
@@ -308,25 +308,27 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
 LL_TYPE_INSTANCE_HOOK(SleepView,ll::memory::HookPriority::Lowest,LevelRendererPlayer,
  ll::memory::unchecked(&LevelRendererPlayer::createViewRenderObject),::ViewRenderObject*,::ViewRenderObject* renderObject,::ScreenContext& screenContext,::SubClientId clientSubId){
  auto* result=origin(renderObject,screenContext,clientSubId);
- if(!submitted||!result||!enabled.load()||!state.player||state.viewMatched||!mClientInstance.isPrimaryClient()||mClientInstance.getLocalPlayer()!=state.player)return result;
+ if(!submitted||!result||!enabled.load()||!state.player||!mClientInstance.isPrimaryClient()||mClientInstance.getLocalPlayer()!=state.player)return result;
  try{
+  if(!state.player->isSleeping()||!state.player->mLevel|| &state.player->getLevel()!=state.world){state.viewMatched=false;cs_native_presentation::clear();if(activeFade)activeFade->restore();return result;}
   state.viewReached=true;
   auto actual=result->mViewData.get().mCameraPos.get();auto expected=submitted->eye;
   bool match=std::isfinite(actual.x)&&std::isfinite(actual.y)&&std::isfinite(actual.z)&&
              std::abs(actual.x-expected.x)<.25&&std::abs(actual.y-expected.y)<.25&&std::abs(actual.z-expected.z)<.25;
   if(match){
-   state.missed=0;state.viewMatched=true;state.recovery.matched();
+   state.missed=0;state.viewMatched=true;
    cs_native_presentation::publish(frameSerial);
    suppressSleepFade();
    if(!state.firstMatch){state.firstMatch=true;logger().info("Final view matched camera sample; visual verification required.");}
    auto pos=state.player->getPosition();
    if(!state.moving&&std::hypot(expected.x-pos.x,expected.z-pos.z)>10.){state.moving=true;logger().info("Aerial displacement reached final view: ({},{},{}).",actual.x,actual.y,actual.z);}
   }else {
+   state.viewMatched=false;
    if(activeFade)activeFade->restore();
    cs_native_presentation::clear();
    // Other view callbacks may follow; count one miss at frame end.
   }
- }catch(...){cs_native_presentation::clear();state.failed=true;state.orbit.cancel();}
+ }catch(...){state.viewMatched=false;if(activeFade)activeFade->restore();cs_native_presentation::clear();state.failed=true;state.orbit.cancel();}
  return result;
 }
 // Keep the sleep-observation path already validated in the previous in-game test.
