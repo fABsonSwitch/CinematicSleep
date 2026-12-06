@@ -46,11 +46,11 @@ std::uint32_t cameraActive() noexcept {
   auto client=ll::service::getClientInstance();
   auto* p=client?client->getLocalPlayer():nullptr;
   if(!p||!p->isAlive()||!p->isSleeping()||!client->isWorldActive()||
-     !client->isPrimaryClient()||client->isShowingPauseScreen()||
-     client->isShowingDeathScreen()||client->isShowingServerForm()||client->isShowingLoadingScreen()){
+     !client->isPrimaryClient()||!client->hasLevel()||client->isExitingLevel()||client->isShowingPauseScreen()||
+     client->isShowingDeathScreen()||client->isShowingServerForm()||client->isShowingLoadingScreen()||client->isShowingProgressScreen()||client->isShowingWorldProgressScreen()||client->isShowingRealmsProgressScreen()){
     clear();return 0;
   }
-  if(!cs::sleepScreenAllows(client->getScreenName())){clear();return 0;}
+  if(!cs::sleepScreenAllows(client->getScreenName())||!cs::sleepScreenAllows(client->getTopScreenName())){clear();return 0;}
   return serial;
  }catch(...){clear();return 0;}
 }
@@ -164,8 +164,8 @@ static constexpr std::array oreSymbols={
 };
 template<class Symbols> static bool resolveUnique(Symbols const& symbols,std::array<void*,4>& addresses) {
  for(std::size_t i=0;i<symbols.size();++i){
-  auto* target=symbols[i].resolve();if(!target)return false;
-  for(std::size_t j=0;j<i;++j)if(addresses[j]==target)return false;
+  auto* target=symbols[i].resolve();if(!target){ll::mod::NativeMod::current()->getLogger().warn("Dev8 input symbol missing at group index {}",i);return false;}
+  for(std::size_t j=0;j<i;++j)if(addresses[j]==target){ll::mod::NativeMod::current()->getLogger().warn("Dev8 aliased input symbols at group indices {} and {}",j,i);return false;}
   addresses[i]=target;
  }
  return true;
@@ -182,7 +182,7 @@ bool install() noexcept {
   if(l&&o)for(auto* a:legacy)for(auto* b:ore)if(a==b){l=false;o=false;}
   legacyReady=l&&attachAll(legacyEntries);
   oreReady=o&&attachAll(oreEntries);
-  ll::mod::NativeMod::current()->getLogger().info("Dev7 presentation: legacy bed UI={} OreUI bed UI={}; camera ABI independent.",legacyReady.load(),oreReady.load());
+  ll::mod::NativeMod::current()->getLogger().info("Dev8 presentation: legacy bed UI={} OreUI bed UI={}; camera ABI independent.",legacyReady.load(),oreReady.load());
   return legacyReady.load()||oreReady.load();
  }catch(...){uninstall();return false;}
 }

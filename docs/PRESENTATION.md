@@ -1,3 +1,6 @@
+# Dev8 ABI note
+ABI 1 retains the exact same two exports. The serial is nonzero only during the current matched native render frame; never interpret as day or compare to 1. A consumer outside that render transaction sees zero. A primary-client UI callback must query after the final view match. Day Counter v1.0.7 uses a bounded module reference and configured position. Runtime callback order and context availability still require live testing.
+
 # Optional Cinematic Sleep presentation ABI 1 (Dev7)
 C exports: uint32_t csCinematicPresentationAbi() noexcept returns 1; uint32_t csCinematicPresentationFrame() noexcept returns a nonzero short-lived frame serial for the confirmed local cinematic camera, or 0. Unchanged names and signatures. No dependency on bed UI hook availability. Requires cinematicPresentation enabled. Query on the primary client render thread only. Serial is not a tick or day count; 250ms expiry, explicit clear on cancellation, wake, identity change or unload. Validates live local player, safe screen, Escape and world state. Do not rely on nonzero serial after a new world/session.
 

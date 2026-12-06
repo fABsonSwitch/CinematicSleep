@@ -18,6 +18,19 @@ int main(){
  assert(host.frame(61,1,true,true,bed,p,cfg));host.cancel();assert(!host.frame(62,1,true,true,bed,p,cfg));
  assert(!host.frame(63,1,false,true,bed,p,cfg));assert(host.frame(64,1,true,true,bed,p,cfg));assert(!host.frame(65,3,true,true,bed,p,cfg));
  assert(!host.frame(66,3,false,true,bed,p,cfg));assert(!host.frame(67,3,true,false,bed,p,cfg));assert(!host.frame(68,3,true,true,bed,p,cfg));
+ // A guest can observe a native-confirmed bed before an awake camera frame.
+ SleepOrbit delayed;assert(delayed.frame(1,5,true,true,bed,p,cfg,false,true));
+ auto first=delayed.frame(2,5,true,true,bed,p,cfg);
+ assert(!delayed.frame(3,5,true,false,bed,p,cfg,true,true));
+ assert(delayed.frame(100,5,true,true,bed,p,cfg,true,true));
+ delayed.cancel();assert(!delayed.frame(101,5,true,true,bed,p,cfg,true,true));
+ assert(!delayed.frame(102,5,false,true,bed,p,cfg));
+ assert(!delayed.frame(103,5,true,false,bed,p,cfg,true,true));
+ assert(delayed.frame(104,5,true,true,bed,p,cfg,true,true));
+ ViewRecovery verify;for(int i=0;i<8;++i)verify.missed(1);assert(!verify.allowed(1.1)&&verify.allowed(1.3));
+ for(int j=0;j<3;++j)for(int i=0;i<8;++i)verify.missed(2+j);
+ assert(verify.failed());
+ ViewRecovery stable;for(int round=0;round<30;++round){for(int i=0;i<8;++i)stable.missed(round);for(int i=0;i<120;++i)stable.matched();}assert(!stable.failed());
  auto run=[&](int fps){SleepOrbit s;s.frame(0,1,false,true,bed,p,cfg);s.frame(1,1,true,true,bed,p,cfg);std::optional<Pose> result;for(int i=1;i<=fps*2;++i)result=s.frame(1.+double(i)/fps,1,true,true,bed,p,cfg);return *result;};
  auto a=run(30);for(int fps:{60,120,144}){auto b=run(fps);assert(std::abs(a.eye.x-b.eye.x)<1e-8&&std::abs(a.eye.z-b.eye.z)<1e-8);}
  std::cout<<"PASS: independent simulated host/guest, 60-second wait, immediate local wake, same-day wake, cancel latch, context change, denied activation, equal-time orbit at 30/60/120/144 FPS\n";

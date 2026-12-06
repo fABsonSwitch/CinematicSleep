@@ -45,7 +45,7 @@
 #pragma comment(lib,"version.lib")
 namespace cs_native {
 std::atomic<bool> enabled=false, probeSleep=true, experiment=false;
-constexpr char BuildId[]="CinematicSleep-dev7-seamless-20261205";
+constexpr char BuildId[]="CinematicSleep-dev8-definitive-20261206";
 cs::Settings settings{}; // configured before installing hooks; never changed while enabled
 std::atomic<unsigned> generation{0};
 static std::atomic_uint32_t presentationSerial{0};
@@ -69,13 +69,21 @@ static bool versionOK(){
 // Per-render-thread state. The camera math is independent of the server or other players.
 struct LocalState {
  cs::SleepOrbit orbit; unsigned gen{}; std::uint64_t id{}; int dim{};
- LocalPlayer const* player{}; bool seen{},sleeping{},failed{},firstMatch{},moving{},denied{};
- unsigned missed{},attempts{}; bool viewReached{},fadeObserved{},fadeMissLogged{}; double started{};
+ LocalPlayer const* player{}; void const* world{}; cs::ViewRecovery recovery; bool seen{},sleeping{},failed{},firstMatch{},moving{},denied{};
+ unsigned missed{},attempts{}; bool viewReached{},viewMatched{},fadeObserved{},fadeMissLogged{},recoveryLogged{}; double started{};
  void reset(){*this=LocalState{};}
 };
 thread_local LocalState state;
 thread_local std::optional<cs::Pose> submitted;
 using CameraComponent=MinecraftCamera::CameraComponent;
+static bool validClient(ClientInstance& c) {
+ return c.isPrimaryClient()&&c.isWorldActive()&&c.hasLevel()&&!c.isExitingLevel();
+}
+static bool safeScreen(ClientInstance& c) {
+ if(c.isShowingPauseScreen()||c.isShowingDeathScreen()||c.isShowingServerForm()||
+    c.isShowingLoadingScreen()||c.isShowingProgressScreen()||c.isShowingWorldProgressScreen()||c.isShowingRealmsProgressScreen())return false;
+ return cs::sleepScreenAllows(c.getScreenName())&&cs::sleepScreenAllows(c.getTopScreenName());
+}
 static CameraComponent* gameCamera(ClientInstance& client){
  auto registry=client.getCameraRegistry();if(!registry)return nullptr;
  auto& entity=registry->mGameCamera.get();
@@ -110,9 +118,9 @@ struct FrameCameraScope {
   CameraComponent* identity{};glm::vec3 position{};glm::quat orientation{};glm::mat4 matrix{1.f};
  };
  std::array<Snapshot,16> previous{};std::size_t count{};
- LocalPlayer* player{};std::uint64_t id{};int dim{};
+ LocalPlayer* player{};void const* world{};std::uint64_t id{};int dim{};
  glm::vec3 position{};glm::quat orientation{};glm::mat4 matrix{1.f};
- FrameCameraScope(LocalPlayer* p,std::uint64_t i,int d):player(p),id(i),dim(d){}
+ FrameCameraScope(LocalPlayer* p,std::uint64_t i,int d):player(p),world(&p->getLevel()),id(i),dim(d){}
  FrameCameraScope(FrameCameraScope const&)=delete;
  FrameCameraScope& operator=(FrameCameraScope const&)=delete;
  bool apply(ClientInstance& client,cs::Pose const& pose){
@@ -152,7 +160,7 @@ struct FrameCameraScope {
   if(!count)return;
   try{
    auto client=ll::service::getClientInstance();
-   if(!client||client->getLocalPlayer()!=player||!player->hasRuntimeID()||
+   if(!client||client->getLocalPlayer()!=player||!player->hasRuntimeID()||!player->mLevel||&player->getLevel()!=world||
       static_cast<std::uint64_t>(player->getRuntimeID().rawID)!=id||
       static_cast<int>(player->getDimensionId())!=dim)return;
    // Include cameras that became inactive during the original render call.
@@ -186,7 +194,7 @@ static FadeComponent* sleepFade(ClientInstance& client,LocalPlayer& player){
  return contextFade(player.getEntityContext().getRegistry());
 }
 class FrameSleepFade {
- LocalPlayer* owner{};FadeComponent* identity{};float alpha{},elapsed{};
+ LocalPlayer* owner{};void const* world{};FadeComponent* identity{};float alpha{},elapsed{};
  std::uint64_t id{};int dim{};
 public:
  FrameSleepFade()=default;
@@ -199,7 +207,7 @@ public:
   auto* c=sleepFade(*client,*p);if(!c)return false;
   auto color=c->mColor.get();float a=c->mFadeAnimation->mCurrentValue;
   if(!cs::stockSleepFade(static_cast<bool>(c->mPlayerWasSleeping),color.r,color.g,color.b,a))return false;
-  owner=p;identity=c;id=state.id;dim=state.dim;alpha=a;elapsed=c->mFadeAnimation->mElapsedTime;
+  owner=p;world=&p->getLevel();identity=c;id=state.id;dim=state.dim;alpha=a;elapsed=c->mFadeAnimation->mElapsedTime;
   c->mFadeAnimation->mCurrentValue=0.f;
   return true;
  }
@@ -209,7 +217,7 @@ public:
   auto* expected=identity;identity=nullptr;
   try{
    auto client=ll::service::getClientInstance();auto* p=client?client->getLocalPlayer():nullptr;
-   if(!p||p!=owner||!p->hasRuntimeID()||static_cast<std::uint64_t>(p->getRuntimeID().rawID)!=id||
+   if(!p||p!=owner||!p->mLevel||&p->getLevel()!=world||!p->hasRuntimeID()||static_cast<std::uint64_t>(p->getRuntimeID().rawID)!=id||
       static_cast<int>(p->getDimensionId())!=dim)return;
    auto* c=sleepFade(*client,*p);if(c!=expected)return;
    auto color=c->mColor.get();
@@ -242,35 +250,40 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
  if(!enabled.load(std::memory_order_acquire)||!experiment.load()||frameInProgress) {origin(partialTick);return;}
  std::optional<FrameCameraScope> scope;
  FrameGuard guard;
- submitted.reset();state.viewReached=false;
+ submitted.reset();state.viewReached=false;state.viewMatched=false;cs_native_presentation::clear();
  frameSerial=++presentationSerial;if(!frameSerial)frameSerial=++presentationSerial;
  try{
   auto client=ll::service::getClientInstance();auto* p=client?client->getLocalPlayer():nullptr;
-  if(!p||!p->isAlive()||!p->hasRuntimeID()){state.reset();cs_native_presentation::resetSession();}
+  if(!client||!validClient(*client)||!p||!p->mLevel||!p->isAlive()||!p->hasRuntimeID()){state.reset();cs_native_presentation::resetSession();}
   else{
    auto id=static_cast<std::uint64_t>(p->getRuntimeID().rawID);auto dim=static_cast<int>(p->getDimensionId());auto gen=generation.load();
-   if(state.gen!=gen||state.player!=p||state.id!=id||state.dim!=dim){state.reset();cs_native_presentation::resetSession();state.gen=gen;state.player=p;state.id=id;state.dim=dim;}
+   if(state.gen!=gen||state.player!=p||state.world!=&p->getLevel()||state.id!=id||state.dim!=dim){state.reset();cs_native_presentation::resetSession();state.gen=gen;state.player=p;state.world=&p->getLevel();state.id=id;state.dim=dim;}
    bool sleeping=p->isSleeping();
    if(!state.seen||state.sleeping!=sleeping){
-    cs_native_presentation::resetSession();state.fadeObserved=false;state.fadeMissLogged=false;state.seen=true;state.sleeping=sleeping;state.failed=false;state.firstMatch=false;state.moving=false;state.denied=false;state.missed=0;state.attempts=0;state.started=0;
+    cs_native_presentation::resetSession();state.fadeObserved=false;state.fadeMissLogged=false;state.recoveryLogged=false;state.recovery={};state.seen=true;state.sleeping=sleeping;state.failed=false;state.firstMatch=false;state.moving=false;state.denied=false;state.missed=0;state.attempts=0;state.started=0;
     if(probeSleep)logger().info("Frame sleep state: sleeping={} dimension={}",sleeping,dim);
    }
-   auto* camera=gameCamera(*client);
-   if(!camera){if(sleeping)state.orbit.cancel();else state.orbit.reset();if(sleeping&&!state.failed){state.failed=true;logger().warn("Game camera component unavailable; skipping sleep shot.");}}
-   else{
-    auto pos=p->getPosition();bool allowed=!state.failed;
-    if(sleeping&&allowed){
-     auto screen=client->getScreenName();
-     allowed=cs::sleepScreenAllows(screen)&&!(GetAsyncKeyState(VK_ESCAPE)&0x8000);
-     if(!allowed&&!state.denied){state.denied=true;logger().info("Sleep camera cancelled for screen={} or Escape",screen);}
-    }
-    auto pose=state.orbit.frame(now(),1,sleeping,allowed,{pos.x,pos.y,pos.z},readPose(*camera),settings);
+   auto* camera=gameCamera(*client);auto t=now();
+   bool escape=sleeping&&(GetAsyncKeyState(VK_ESCAPE)&0x8000);
+   if(escape){state.orbit.cancel();state.failed=true;cs_native_presentation::clear();}
+   bool screenOK=!sleeping||safeScreen(*client);
+   if(sleeping&&!screenOK){state.orbit.suspend(t);state.recovery.interrupted();}
+   if(!camera){
+    if(sleeping){state.orbit.suspend(t);if(state.recovery.allowed(t))state.recovery.missed(t);}
+    else state.orbit.reset();
+   }else{
+    auto pos=p->getPosition();
+    bool allowed=!state.failed&&screenOK&&state.recovery.allowed(t);
+    auto pose=state.orbit.frame(t,1,sleeping,allowed,{pos.x,pos.y,pos.z},readPose(*camera),settings,
+                                !state.failed, sleeping&&client->isInBedScreen());
     if(pose){
      scope.emplace(p,id,dim);
-     if(!scope->apply(*client,*pose)){scope.reset();state.failed=true;state.orbit.cancel();logger().warn("No safe camera component target; sleep shot cancelled.");}
-     else {submitted=pose;activeScope=&*scope;if(state.firstMatch)cs_native_presentation::publish(frameSerial);++state.attempts;if(state.attempts==1){state.started=now();logger().info("Experimental sleep view submitted to early camera components.");}}
+     if(!scope->apply(*client,*pose)){scope.reset();state.orbit.suspend(t);state.recovery.missed(t);}
+     else {submitted=pose;activeScope=&*scope;++state.attempts;if(state.attempts==1){state.started=t;logger().info("Experimental sleep view submitted to early camera components.");}}
     }
    }
+   if(state.recovery.failed()){state.failed=true;state.orbit.cancel();}
+   if(state.failed&&!escape&&!state.recoveryLogged){state.recoveryLogged=true;logger().warn("Dev8 camera recovery exhausted; vanilla retained until wake.");}
   }
  }catch(...){activeScope=nullptr;scope.reset();submitted.reset();state.orbit.cancel();if(!state.failed){state.failed=true;logger().warn("Early camera application failed; vanilla retained.");}}
  if(!submitted||state.failed)cs_native_presentation::clear();
@@ -278,26 +291,27 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
  // and restores on every exit; it never changes the underlying sleep animation.
  {
   FrameSleepFade fade;activeFade=&fade;
-  if(submitted&&state.firstMatch&&!state.failed)suppressSleepFade();
+  // Only publish/suppress after a matching final view in this frame.
   origin(partialTick);
   activeFade=nullptr;
  }
- if(submitted&&!state.viewReached&&now()-state.started>1.5&&!state.moving){state.failed=true;state.orbit.cancel();logger().warn("Final view hook did not observe the orbit; returning to vanilla.");}
- if(!submitted||state.failed)cs_native_presentation::clear();
+ if(submitted&&!state.viewMatched){state.recovery.missed(now());state.orbit.suspend(now());if(state.recovery.failed()){state.failed=true;state.orbit.cancel();}}
+ // End the current frame's authority even after a previously successful orbit.
+ cs_native_presentation::clear();
  submitted.reset();activeScope=nullptr;scope.reset();guard.completed=true;
 }
 // Check the returned view, rather than rewriting matrices late (which can drop geometry).
 LL_TYPE_INSTANCE_HOOK(SleepView,ll::memory::HookPriority::Lowest,LevelRendererPlayer,
  ll::memory::unchecked(&LevelRendererPlayer::createViewRenderObject),::ViewRenderObject*,::ViewRenderObject* renderObject,::ScreenContext& screenContext,::SubClientId clientSubId){
  auto* result=origin(renderObject,screenContext,clientSubId);
- if(!submitted||!result||!enabled.load()||!state.player||state.viewReached||mClientInstance.getLocalPlayer()!=state.player)return result;
+ if(!submitted||!result||!enabled.load()||!state.player||state.viewMatched||!mClientInstance.isPrimaryClient()||mClientInstance.getLocalPlayer()!=state.player)return result;
  try{
   state.viewReached=true;
   auto actual=result->mViewData.get().mCameraPos.get();auto expected=submitted->eye;
   bool match=std::isfinite(actual.x)&&std::isfinite(actual.y)&&std::isfinite(actual.z)&&
              std::abs(actual.x-expected.x)<.25&&std::abs(actual.y-expected.y)<.25&&std::abs(actual.z-expected.z)<.25;
   if(match){
-   state.missed=0;
+   state.missed=0;state.viewMatched=true;state.recovery.matched();
    cs_native_presentation::publish(frameSerial);
    suppressSleepFade();
    if(!state.firstMatch){state.firstMatch=true;logger().info("Final view matched camera sample; visual verification required.");}
@@ -306,10 +320,7 @@ LL_TYPE_INSTANCE_HOOK(SleepView,ll::memory::HookPriority::Lowest,LevelRendererPl
   }else {
    if(activeFade)activeFade->restore();
    cs_native_presentation::clear();
-   if(++state.missed>=15&&now()-state.started>1.25&&!state.failed){
-   state.failed=true;state.orbit.cancel();
-   logger().warn("Renderer rejected repeated orbit samples: requested=({},{},{}) actual=({},{},{}); vanilla retained next frame.",expected.x,expected.y,expected.z,actual.x,actual.y,actual.z);
-   }
+   // Other view callbacks may follow; count one miss at frame end.
   }
  }catch(...){cs_native_presentation::clear();state.failed=true;state.orbit.cancel();}
  return result;
@@ -321,11 +332,11 @@ LL_TYPE_INSTANCE_HOOK(SleepObserver,ll::memory::HookPriority::Normal,LevelRender
  if(activeScope&&submitted&&enabled.load()){
   try{
    auto client=ll::service::getClientInstance();
-   if(client&&mClientInstance.getLocalPlayer()==state.player&&client->getLocalPlayer()==state.player){
+   if(client&&mClientInstance.isPrimaryClient()&&mClientInstance.getLocalPlayer()==state.player&&client->getLocalPlayer()==state.player&&state.player->mLevel&& &state.player->getLevel()==state.world){
     if(!activeScope->refresh(*client))throw std::runtime_error("camera target changed");
    }
   }catch(...){
-   cs_native_presentation::clear();activeScope->restore();activeScope=nullptr;submitted.reset();state.failed=true;state.orbit.cancel();
+   cs_native_presentation::clear();if(activeFade)activeFade->restore();activeScope->restore();activeScope=nullptr;submitted.reset();state.orbit.suspend(now());state.recovery.missed(now());
   }
  }
  origin(camera,alpha);

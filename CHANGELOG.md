@@ -1,3 +1,8 @@
+# Dev8
+- Local world identity and primary client guards, native-confirmed late sleep observation, suspend/resume and bounded ongoing final-view recovery.
+- Publish only current matched frame; clear on frame exit. Preserve orbit geometry and normal sleep rules.
+- Log missing/aliased UI input symbols; keep safe native fallback. Actual fade composition still requires live validation.
+
 # Dev 7 seamless cinematic (experimental)
 - Baseline: successful Dev 6 commit 47048ddc938a5855b976fc318196442d3738a552.
 - Independent legacy/Ore UI guard groups, reveal-on-input and optional ABI decoupled from hook installation.
