@@ -17,6 +17,8 @@
 #include "mc/deps/core/math/Color.h"
 #include "mc/client/gui/controls/renderers/HudVignetteRenderer.h"
 #include "mc/client/gui/controls/renderers/HudCursorRenderer.h"
+#include "mc/client/gui/controls/renderers/HudHungerRenderer.h"
+#include "mc/client/gui/controls/renderers/HudHeartRenderer.h"
 #include "mc/client/gui/screens/UIScene.h"
 #include "mc/client/gui/oreui/Scene.h"
 #include "mc/client/renderer/screen/MinecraftUIRenderContext.h"
@@ -34,7 +36,7 @@ static std::atomic_bool requested{false},legacyReady{false},oreReady{false};
 static std::atomic_bool revealed{false},inputArmed{false},postWakeFrame{false};
 static thread_local bool preparedSleep=false,preparedAfterWake=false;
 static thread_local bool sleepSceneLogged=false;
-static bool vignetteInstalled=false,coverInstalled=false,legacyDrawInstalled=false,oreDrawInstalled=false,cursorInstalled=false;
+static bool vignetteInstalled=false,coverInstalled=false,legacyDrawInstalled=false,oreDrawInstalled=false,cursorInstalled=false,hungerInstalled=false,heartInstalled=false;
 static std::atomic_uint32_t revealTime{0};
 static std::uint32_t clockMs() noexcept {
  return static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -92,6 +94,18 @@ static bool postWakeHudActive() noexcept {
  if(preparedAfterWake)return requested.load(std::memory_order_relaxed)&&!(GetAsyncKeyState(VK_ESCAPE)&0x8000);
  return postWakeFrame.load(std::memory_order_acquire)&&cameraActive();
 }
+// Outermost hunger/heart hooks prevent downstream independent overlays
+// (including native hunger-preview/saturation hooks) during the local cinematic.
+LL_TYPE_INSTANCE_HOOK(SleepHunger,ll::memory::HookPriority::Highest,HudHungerRenderer,
+ &HudHungerRenderer::$render,void,::MinecraftUIRenderContext& ctx,::IClientInstance& client,::UIControl& owner,int pass){
+ if(client.isPrimaryClient()&&(preparedOrMatched()||postWakeHudActive()))return;
+ origin(ctx,client,owner,pass);
+}
+LL_TYPE_INSTANCE_HOOK(SleepHeart,ll::memory::HookPriority::Highest,HudHeartRenderer,
+ &HudHeartRenderer::$render,void,::MinecraftUIRenderContext& ctx,::IClientInstance& client,::UIControl& owner,int pass){
+ if(client.isPrimaryClient()&&(preparedOrMatched()||postWakeHudActive()))return;
+ origin(ctx,client,owner,pass);
+}
 // Hide only the dedicated vanilla cursor on a scoped local cinematic frame.
 LL_TYPE_INSTANCE_HOOK(SleepCursor,ll::memory::HookPriority::Lowest,HudCursorRenderer,
  &HudCursorRenderer::$render,void,::MinecraftUIRenderContext& ctx,::IClientInstance& client,::UIControl& owner,int pass){
@@ -148,7 +162,9 @@ LL_TYPE_INSTANCE_HOOK(SleepLegacyView,ll::memory::HookPriority::Lowest,ScreenVie
 LL_TYPE_INSTANCE_HOOK(SleepOreView,ll::memory::HookPriority::Lowest,OreUI::Scene,
  &OreUI::Scene::$render,void,::ScreenContext& context,::FrameRenderObject const& object){
  if(postWakeHudActive()&&cs::cinematicHud(getScreenName()))return;
- if(oreDrawInstalled&&uiActive()&&(cs::cinematicHud(getScreenName())||isBedScene(*this))){
+ // HBUI gameplay is a shared live compositor, not a disposable sleep-only scene.
+ // Always execute its render path; skipping it caused a reproducible crash regression.
+ if(oreDrawInstalled&&uiActive()&&!cs::hbuiSleepSurface(getScreenName())&&(cs::cinematicHud(getScreenName())||isBedScene(*this))){
   if(!sleepSceneLogged){sleepSceneLogged=true;ll::mod::NativeMod::current()->getLogger().info("Cinematic sleep native OreUI draw suppressed: {}",getScreenName());}
   return;
  }
@@ -218,7 +234,9 @@ template<class Entries> static bool detachAll(Entries& entries) noexcept {
 bool uninstall() noexcept {
  legacyReady=false;oreReady=false;resetSession();
  bool a=detachAll(legacyEntries),b=detachAll(oreEntries);bool v=true,l=true,o=true,c=true,h=true;
- if(cursorInstalled){h=SleepCursor::unhook(true);if(h)cursorInstalled=false;}
+ if(hungerInstalled){if(SleepHunger::unhook(true))hungerInstalled=false;else h=false;}
+ if(heartInstalled){if(SleepHeart::unhook(true))heartInstalled=false;else h=false;}
+ if(cursorInstalled){bool cursorOk=SleepCursor::unhook(true);if(cursorOk)cursorInstalled=false;h=h&&cursorOk;}
  if(coverInstalled){c=SleepCover::unhook(true);if(c)coverInstalled=false;}
  if(vignetteInstalled){v=SleepVignette::unhook(true);if(v)vignetteInstalled=false;}
  if(legacyDrawInstalled){l=SleepLegacyView::unhook(true);if(l)legacyDrawInstalled=false;}
@@ -256,6 +274,9 @@ bool install() noexcept {
   if(l&&o)for(auto* a:legacy)for(auto* b:ore)if(a==b){l=false;o=false;}
   try{vignetteInstalled=SleepVignette::hook(true)==0;}catch(...){}
   try{cursorInstalled=SleepCursor::hook(true)==0;}catch(...){}
+  try{hungerInstalled=SleepHunger::hook(true)==0;}catch(...){}
+  try{heartInstalled=SleepHeart::hook(true)==0;}catch(...){}
+  ll::mod::NativeMod::current()->getLogger().info("Cinematic hunger/heart outer hooks: hunger={} heart={}; HBUI shared compositor preserved.",hungerInstalled,heartInstalled);
   ll::mod::NativeMod::current()->getLogger().info("Dedicated cinematic HUD cursor hook={}",cursorInstalled);
    try{coverInstalled=SleepCover::hook(true)==0;}catch(...){}
   try{legacyDrawInstalled=SleepLegacyView::hook(true)==0;}catch(...){}
