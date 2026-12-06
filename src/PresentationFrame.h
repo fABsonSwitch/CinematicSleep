@@ -35,7 +35,7 @@ inline constexpr bool exactBedScreen(std::string_view s) noexcept {
  return s=="in_bed_screen"||s=="sleep_screen"||s=="bed_screen"||s=="bed.in_bed_screen"||s=="bed.sleep_screen";
 }
 inline constexpr bool cinematicHud(std::string_view name) noexcept {
- return name=="hud_screen"||name=="hud.hud_screen"||name=="hud_crosshair_overlay";
+ return name=="hud_screen"||name=="hud.hud_screen"||name=="hud_crosshair_overlay"||name=="hud_crosshair_overlay_screen";
 }
 inline bool sleepCover(float x0,float y0,float x1,float y1,float w,float h,float r,float g,float b,float a) noexcept {
  if(!(w>0&&h>0&&x0<=1&&y0<=1&&x1>=w-1&&y1>=h-1&&a>0&&a<=1))return false;

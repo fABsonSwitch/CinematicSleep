@@ -9,6 +9,7 @@
 #include "mc/deps/minecraft_camera/components/CameraFadeEffectComponent.h"
 #include "mc/client/renderer/game/GameRenderer.h"
 #include "mc/client/renderer/game/ItemInHandRenderer.h"
+#include "mc/client/gui/screens/InGamePlayScreen.h"
 #include "mc/deps/ecs/gamerefs_entity/GameRefsEntity.h"
 #include "mc/deps/minecraft_camera/CameraRegistry.h"
 #include "mc/deps/minecraft_camera/components/CameraComponent.h"
@@ -289,12 +290,21 @@ static void suppressSleepFade(bool verifiedScope=false) noexcept {
  }catch(...){if(!state.fadeMissLogged){state.fadeMissLogged=true;try{logger().warn("Dev7 fade unavailable; camera retained.");}catch(...){}}}
 }
 thread_local FrameCameraScope* activeScope=nullptr;
+static bool hideFirstPerson(IClientInstance& client){
+ return activeScope&&submitted&&enabled.load()&&presentationConfigured.load()&&client.isPrimaryClient()&&client.getLocalPlayer()==state.player;
+}
+LL_TYPE_INSTANCE_HOOK(SleepFirstPersonPass,ll::memory::HookPriority::Lowest,InGamePlayScreen,
+ &InGamePlayScreen::$_shouldRenderFirstPersonObjects,bool,::LevelRenderer& renderer){
+ Bedrock::NotNullNonOwnerPtr<IClientInstance> const& client=mClient;
+ if(hideFirstPerson(*client))return false;
+ return origin(renderer);
+}
 // Only the first-person pass, not world actors or items in other players' hands.
 // The active scope is cleared even if the frame fails or the shot is cancelled.
 LL_TYPE_INSTANCE_HOOK(SleepFirstPerson,ll::memory::HookPriority::Lowest,ItemInHandRenderer,
  &ItemInHandRenderer::renderFirstPerson,void,::BaseActorRenderContext& context,::Matrix const& prevProj,::ItemContextFlags flags){
  IClientInstance& client=mClient;
- if(activeScope&&submitted&&enabled.load()&&presentationConfigured.load()&&client.isPrimaryClient()&&client.getLocalPlayer()==state.player)return;
+ if(hideFirstPerson(client))return;
  origin(context,prevProj,flags);
 }
 thread_local bool frameInProgress=false;
@@ -310,7 +320,6 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
  if(!runtimeConfigured||!experiment.load()){state.reset();cs_native_presentation::clear();origin(partialTick);return;}
  std::optional<FrameCameraScope> scope;
  FrameGuard guard;
- bool previousMatch=state.viewMatched;
  submitted.reset();state.viewReached=false;state.viewMatched=false;cs_native_presentation::clear();
  frameSerial=++presentationSerial;if(!frameSerial)frameSerial=++presentationSerial;
  try{
@@ -318,7 +327,7 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
   if(!client||!validClient(*client)||!p||!p->mLevel||!p->isAlive()||!p->hasRuntimeID()){state.reset();cs_native_presentation::resetSession();}
   else{
    auto id=static_cast<std::uint64_t>(p->getRuntimeID().rawID);auto dim=static_cast<int>(p->getDimensionId());auto gen=generation.load();
-   if(state.gen!=gen||state.player!=p||state.world!=&p->getLevel()||state.id!=id||state.dim!=dim){previousMatch=false;state.reset();cs_native_presentation::resetSession();state.gen=gen;state.player=p;state.world=&p->getLevel();state.id=id;state.dim=dim;}
+   if(state.gen!=gen||state.player!=p||state.world!=&p->getLevel()||state.id!=id||state.dim!=dim){state.reset();cs_native_presentation::resetSession();state.gen=gen;state.player=p;state.world=&p->getLevel();state.id=id;state.dim=dim;}
    bool sleeping=p->isSleeping();
    bool waking=state.seen&&state.sleeping&&!sleeping;
    auto const clockNow=now();
@@ -335,7 +344,7 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
    bool naturalWake=state.wakePending&&(state.morningSeen||cs::morningAfter(state.initialSleepTime,sampleTime));
     if(state.wakePending&&(naturalWake||now()-state.wakeObservedAt>2.0))state.wakePending=false;
    if(!state.seen||state.sleeping!=sleeping){
-    previousMatch=false;cs_native_presentation::resetSession();state.fadeObserved=false;state.fadeMissLogged=false;
+    cs_native_presentation::resetSession();state.fadeObserved=false;state.fadeMissLogged=false;
     if(sleeping||!state.seen){
      state.recoveryLogged=false;state.recovery={};state.failed=false;state.firstMatch=false;state.moving=false;state.denied=false;state.missed=0;state.attempts=0;state.started=0;
      state.initialSleepTime=sleeping?sampleTime:-1;state.morningSeen=false;state.wakePending=false;
@@ -390,11 +399,11 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
  // and restores on every exit; it never changes the underlying sleep animation.
  {
   FrameSleepFade fade;activeFade=&fade;
-  // A scoped early fade is needed if the native compositor samples before
-  // final-view creation. Only use a preceding match with a freshly applied
-  // pose in the same sleep session; never publish the ABI from this prediction.
-  if(submitted&&!state.failed&&state.sleeping&&presentationConfigured.load()){
-   cs_native_presentation::prepareSleepFrame(true);suppressSleepFade(true);
+  // Native UI may run before the final view. The companion serial is still
+  // published only after the view matches the submitted local camera pose.
+  if(submitted&&!state.failed&&presentationConfigured.load()){
+   cs_native_presentation::prepareFrame(state.sleeping,state.orbit.postWake()||state.wakePending);
+   if(state.sleeping)suppressSleepFade(true);
   }
   origin(partialTick);
   activeFade=nullptr;
@@ -460,7 +469,7 @@ LL_TYPE_INSTANCE_HOOK(SleepObserver,ll::memory::HookPriority::Normal,LevelRender
  }catch(...){obs={};}
 }
 class Mod{
-  ll::mod::NativeMod& mod=*ll::mod::NativeMod::current();bool configured=false,frameInstalled=false,viewInstalled=false,observerInstalled=false,handInstalled=false,skyInstalled=false,presentationRequested=true;
+  ll::mod::NativeMod& mod=*ll::mod::NativeMod::current();bool configured=false,frameInstalled=false,viewInstalled=false,observerInstalled=false,handInstalled=false,firstPersonPassInstalled=false,skyInstalled=false,presentationRequested=true;
 public:
  static Mod& instance(){static Mod m;return m;}
  bool load(){mod.getLogger().info("Build identity: {}",BuildId);try{auto path=mod.getConfigDir()/"settings.json";settingsPath=path;if(std::filesystem::exists(path)){
@@ -488,9 +497,10 @@ public:
   {
    if(SleepView::hook(true)!=0){disable();mod.getLogger().error("Final view hook unavailable; disabled.");return true;}viewInstalled=true;
    handInstalled=SleepFirstPerson::hook(true)==0;
+   firstPersonPassInstalled=SleepFirstPersonPass::hook(true)==0;
    skyInstalled=SleepSkyTime::hook(true)==0;
    mod.getLogger().info("Local sunrise renderer hook={}",skyInstalled);
-   mod.getLogger().info("Cinematic first-person suppression hook={}",handInstalled);
+   mod.getLogger().info("Cinematic first-person suppression hook={} parent pass={}",handInstalled,firstPersonPassInstalled);
    if(SleepFrame::hook(true)!=0){disable();mod.getLogger().error("Frame camera hook unavailable; disabled.");return true;}frameInstalled=true;
   }
   {
@@ -503,6 +513,7 @@ public:
  }catch(...){disable();return false;}}
  bool disable(){enabled=false;generation.fetch_add(1);cs_native_presentation::setRequested(false);bool ok=cs_native_presentation::uninstall();
   if(skyInstalled){if(SleepSkyTime::unhook(true))skyInstalled=false;else ok=false;}
+  if(firstPersonPassInstalled){if(SleepFirstPersonPass::unhook(true))firstPersonPassInstalled=false;else ok=false;}
   if(handInstalled){if(SleepFirstPerson::unhook(true))handInstalled=false;else ok=false;}
   if(frameInstalled){if(SleepFrame::unhook(true))frameInstalled=false;else ok=false;}
   if(viewInstalled){if(SleepView::unhook(true))viewInstalled=false;else ok=false;}

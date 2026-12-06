@@ -1,6 +1,6 @@
 # Dev9 sleep rendering update
 
-The click used to enter bed can be held until release. A fresh click or Tab reveals the native controls. While the camera is active, the ordinary HUD and the bed screen are both eligible for suppression. The independent Day Counter can draw through LeviLamina's outer UI event. The renderer also masks the local sleep fade, its colour opacity and the stock full-screen dark fill during the shot.
+The click used to enter bed can be held until release. A fresh click or Tab reveals the native controls. While the camera is active, the ordinary HUD and the bed screen are both eligible for suppression. The first-person render pass also checks the active camera before drawing hands and held items. The independent Day Counter can draw through LeviLamina's outer UI event. The renderer also masks the local sleep fade, its colour opacity and the stock full-screen dark fill during the shot.
 
 Save Extended Cinematic Duration in ModMenuBE while playing. The camera reads the saved value again at wake, accepts a wrapped night-to-morning clock and allows two seconds for the server's morning time to arrive. The slider controls extra local camera time after wake. The world clock continues to follow vanilla sleep.
 

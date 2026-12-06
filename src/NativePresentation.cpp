@@ -31,15 +31,15 @@ namespace cs_native_presentation {
 static cs::PresentationFrame gate;
 static std::atomic_bool requested{false},legacyReady{false},oreReady{false};
 static std::atomic_bool revealed{false},inputArmed{false},postWakeFrame{false};
-static thread_local bool preparedSleep=false;
+static thread_local bool preparedSleep=false,preparedAfterWake=false;
 static bool vignetteInstalled=false,coverInstalled=false,legacyDrawInstalled=false,oreDrawInstalled=false;
 static std::atomic_uint32_t revealTime{0};
 static std::uint32_t clockMs() noexcept {
  return static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
   std::chrono::steady_clock::now().time_since_epoch()).count());
 }
-void clear() noexcept {gate.clear();postWakeFrame.store(false,std::memory_order_release);preparedSleep=false;}
-void prepareSleepFrame(bool prepared) noexcept {preparedSleep=prepared;}
+void clear() noexcept {gate.clear();postWakeFrame.store(false,std::memory_order_release);preparedSleep=false;preparedAfterWake=false;}
+void prepareFrame(bool asleep,bool afterWake) noexcept {preparedSleep=asleep;preparedAfterWake=afterWake;}
 void resetSession() noexcept {clear();revealed=false;inputArmed=false;revealTime=0;}
 void setRequested(bool on) noexcept {requested=on;if(!on)resetSession();}
 void publish(std::uint32_t serial,bool postWake) noexcept {
@@ -86,6 +86,10 @@ static bool uiActive() noexcept {
  }
  return !revealed.load(std::memory_order_acquire);
 }
+static bool postWakeHudActive() noexcept {
+ if(preparedAfterWake)return requested.load(std::memory_order_relaxed)&&!(GetAsyncKeyState(VK_ESCAPE)&0x8000);
+ return postWakeFrame.load(std::memory_order_acquire)&&cameraActive();
+}
 LL_TYPE_INSTANCE_HOOK(SleepVignette,ll::memory::HookPriority::Lowest,HudVignetteRenderer,
  &HudVignetteRenderer::$render,void,::MinecraftUIRenderContext& ctx,::IClientInstance& client,::UIControl& owner,int pass){
  if(client.isPrimaryClient()&&preparedOrMatched())return;
@@ -116,7 +120,10 @@ template<class Scene> static bool isBedScene(Scene const& scene) noexcept {
 LL_TYPE_INSTANCE_HOOK(SleepLegacyView,ll::memory::HookPriority::Lowest,ScreenView,
  &ScreenView::render,void,::UIRenderContext& context){
  // Keep the Outer AfterUIRender event for independent overlays in both phases.
- if(postWakeFrame.load(std::memory_order_acquire)&&cameraActive()&&cs::cinematicHud(getScreenName()))return;
+ if(postWakeHudActive()&&cs::cinematicHud(getScreenName())){
+  auto& ctx=reinterpret_cast<MinecraftUIRenderContext&>(context);
+  if(ctx.mClient.isPrimaryClient())return;
+ }
  if(uiActive()){
   try{
    auto& ctx=reinterpret_cast<MinecraftUIRenderContext&>(context);
@@ -129,7 +136,7 @@ LL_TYPE_INSTANCE_HOOK(SleepLegacyView,ll::memory::HookPriority::Lowest,ScreenVie
 // skip only drawing and prevent hidden bed controls receiving new activation input.
 LL_TYPE_INSTANCE_HOOK(SleepOreView,ll::memory::HookPriority::Lowest,OreUI::Scene,
  &OreUI::Scene::$render,void,::ScreenContext& context,::FrameRenderObject const& object){
- if(postWakeFrame.load(std::memory_order_acquire)&&cameraActive()&&cs::cinematicHud(getScreenName()))return;
+ if(postWakeHudActive()&&cs::cinematicHud(getScreenName()))return;
  if(oreDrawInstalled&&uiActive()&&(cs::cinematicHud(getScreenName())||isBedScene(*this)))return;
  origin(context,object);
 }
