@@ -439,7 +439,7 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
     auto pos=p->getPosition();
     bool allowed=!state.failed&&screenOK&&state.recovery.allowed(t);
     auto pose=state.orbit.frame(t,1,sleeping,allowed,{pos.x,pos.y,pos.z},readPose(*camera),settings,
-                                !state.failed, sleeping&&client->isInBedScreen(),naturalWake,state.wakePending);
+                                screenOK&&!state.failed&&!escape&&!danger, sleeping&&client->isInBedScreen(),naturalWake,state.wakePending);
     if(pose){
      scope.emplace(p,id,dim);
      if(!scope->apply(*client,*pose)){scope.reset();state.orbit.suspend(t);state.recovery.missed(t);}
