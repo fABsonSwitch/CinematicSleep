@@ -56,6 +56,9 @@ public:
      }
     }else{endAwake(live);return {};}
    }
+   // A temporary native render recovery must not discard an otherwise valid
+   // post-wake shot. Actual menu, escape and safety cancellations still end it.
+   if(postWake_&&active_&&!cancelled_&&!allowed&&temporary){paused_=true;last_=now;return {};}
    if(!postWake_||!active_||cancelled_||!allowed){endAwake(live);return {};}
    paused_=false; // a transient render miss must not permanently disable a valid awake orbit
    double t=now-wakeAt_;if(!std::isfinite(t)||t<0){endAwake(live);return {};}
