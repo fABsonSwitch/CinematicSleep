@@ -13,6 +13,8 @@ int main(){
  assert(!revealAfterRelease(true,false)&&revealAfterRelease(true,true));
  assert(cinematicHud("hud_screen")&&cinematicHud("hud.hud_screen")&&!cinematicHud("pause_screen"));
  assert(exactBedScreen("in_bed_screen")&&exactBedScreen("bed.in_bed_screen"));
+ assert(hbuiSleepSurface("ui://./hbui/gameplay.html"));
+ assert(!hbuiSleepSurface("ui://./hbui/pause.html")&&!hbuiSleepSurface("hud_screen"));
  assert(!exactBedScreen("sleep_settings")&&!exactBedScreen("hud_screen"));
  constexpr float r=16.f/255.f, z=32.f/255.f;
  assert(sleepCover(0,0,200,100,200,100,0,0,0,.5f));
