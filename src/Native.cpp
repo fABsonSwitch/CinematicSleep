@@ -7,6 +7,7 @@
 #include "mc/deps/ecs/gamerefs_entity/EntityContext.h"
 #include "mc/deps/minecraft_camera/components/CameraFadeEffectComponent.h"
 #include "mc/client/renderer/game/GameRenderer.h"
+#include "mc/client/renderer/game/ItemInHandRenderer.h"
 #include "mc/deps/ecs/gamerefs_entity/GameRefsEntity.h"
 #include "mc/deps/minecraft_camera/CameraRegistry.h"
 #include "mc/deps/minecraft_camera/components/CameraComponent.h"
@@ -262,6 +263,13 @@ static void suppressSleepFade(bool verifiedScope=false) noexcept {
  }catch(...){if(!state.fadeMissLogged){state.fadeMissLogged=true;try{logger().warn("Dev7 fade unavailable; camera retained.");}catch(...){}}}
 }
 thread_local FrameCameraScope* activeScope=nullptr;
+// Only the first-person pass, not world actors or items in other players' hands.
+// The active scope is cleared even if the frame fails or the shot is cancelled.
+LL_TYPE_INSTANCE_HOOK(SleepFirstPerson,ll::memory::HookPriority::Lowest,ItemInHandRenderer,
+ &ItemInHandRenderer::renderFirstPerson,void,::BaseActorRenderContext& context,::Matrix const& prevProj,::ItemContextFlags flags){
+ if(activeScope&&submitted&&enabled.load()&&presentationConfigured.load()&&mClient.get().isPrimaryClient()&&mClient.get().getLocalPlayer()==state.player)return;
+ origin(context,prevProj,flags);
+}
 thread_local bool frameInProgress=false;
 struct FrameGuard {
  bool completed=false;
@@ -402,7 +410,7 @@ LL_TYPE_INSTANCE_HOOK(SleepObserver,ll::memory::HookPriority::Normal,LevelRender
  }catch(...){obs={};}
 }
 class Mod{
- ll::mod::NativeMod& mod=*ll::mod::NativeMod::current();bool configured=false,frameInstalled=false,viewInstalled=false,observerInstalled=false,presentationRequested=true;
+ ll::mod::NativeMod& mod=*ll::mod::NativeMod::current();bool configured=false,frameInstalled=false,viewInstalled=false,observerInstalled=false,handInstalled=false,presentationRequested=true;
 public:
  static Mod& instance(){static Mod m;return m;}
  bool load(){mod.getLogger().info("Build identity: {}",BuildId);try{auto path=mod.getConfigDir()/"settings.json";settingsPath=path;if(std::filesystem::exists(path)){
@@ -429,6 +437,8 @@ public:
   if(SleepObserver::hook(true)!=0){mod.getLogger().error("Sleep observer hook unavailable; disabled.");return true;}observerInstalled=true;
   {
    if(SleepView::hook(true)!=0){disable();mod.getLogger().error("Final view hook unavailable; disabled.");return true;}viewInstalled=true;
+   handInstalled=SleepFirstPerson::hook(true)==0;
+   mod.getLogger().info("Cinematic first-person suppression hook={}",handInstalled);
    if(SleepFrame::hook(true)!=0){disable();mod.getLogger().error("Frame camera hook unavailable; disabled.");return true;}frameInstalled=true;
   }
   {
@@ -440,6 +450,7 @@ public:
   mod.getLogger().info("Cinematic camera: camera={} presentationRequested={} extendedDuration={} complete360={}; native sunrise interception unavailable, vanilla world time retained.",experiment.load(),presentationRequested,settings.postWakeHold,settings.complete360);return true;
  }catch(...){disable();return false;}}
  bool disable(){enabled=false;generation.fetch_add(1);cs_native_presentation::setRequested(false);bool ok=cs_native_presentation::uninstall();
+  if(handInstalled){if(SleepFirstPerson::unhook(true))handInstalled=false;else ok=false;}
   if(frameInstalled){if(SleepFrame::unhook(true))frameInstalled=false;else ok=false;}
   if(viewInstalled){if(SleepView::unhook(true))viewInstalled=false;else ok=false;}
   if(observerInstalled){if(SleepObserver::unhook(true))observerInstalled=false;else ok=false;}

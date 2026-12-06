@@ -96,6 +96,9 @@ template<class Scene> static bool isBedScene(Scene const& scene) noexcept {
 // hooks outside the suppressed vanilla draw. Companion callbacks can still render.
 LL_TYPE_INSTANCE_HOOK(SleepLegacyView,ll::memory::HookPriority::Lowest,ScreenView,
  &ScreenView::render,void,::UIRenderContext& context){
+ // Only suppress normal HUD for a confirmed post-wake camera frame; the
+ // outer AfterUIRender event remains available to the independent Day Counter.
+ if(postWakeFrame.load(std::memory_order_acquire)&&cameraActive()&&getScreenName()=="hud_screen")return;
  if(uiActive()){
   try{
    auto& ctx=reinterpret_cast<MinecraftUIRenderContext&>(context);
@@ -108,6 +111,7 @@ LL_TYPE_INSTANCE_HOOK(SleepLegacyView,ll::memory::HookPriority::Lowest,ScreenVie
 // skip only drawing and prevent hidden bed controls receiving new activation input.
 LL_TYPE_INSTANCE_HOOK(SleepOreView,ll::memory::HookPriority::Lowest,OreUI::Scene,
  &OreUI::Scene::$render,void,::ScreenContext& context,::FrameRenderObject const& object){
+ if(postWakeFrame.load(std::memory_order_acquire)&&cameraActive()&&getScreenName()=="hud_screen")return;
  if(oreDrawInstalled&&uiActive()&&isBedScene(*this))return;
  origin(context,object);
 }
