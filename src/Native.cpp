@@ -373,7 +373,7 @@ class Mod{
 public:
  static Mod& instance(){static Mod m;return m;}
  bool load(){mod.getLogger().info("Build identity: {}",BuildId);try{auto path=mod.getConfigDir()/"settings.json";if(std::filesystem::exists(path)){
-  std::ifstream in(path);auto j=nlohmann::json::parse(in);configured=j.value("enabled",false);probeSleep=j.value("probeSleep",true);experiment=j.value("experimentalCamera",false);presentationRequested=j.value("cinematicPresentation",true);presentationConfigured=presentationRequested;
+  std::ifstream in(path);auto j=nlohmann::json::parse(in);in.close();configured=j.value("enabled",false);probeSleep=j.value("probeSleep",true);experiment=j.value("experimentalCamera",false);presentationRequested=j.value("cinematicPresentation",true);presentationConfigured=presentationRequested;
   settings.radius=j.value("radius",35.);settings.height=j.value("height",20.);settings.speed=j.value("speed",5.);settings.entry=j.value("entry",1.);settings.clockwise=j.value("clockwise",true);settings.targetOffset=j.value("targetOffset",0.);settings.postWakeHold=j.value("extendedDuration",0.);settings.complete360=j.value("complete360",false);settings.normalize();
   nlohmann::json defaults={{"enabled",false},{"probeSleep",true},{"experimentalCamera",false},{"cinematicPresentation",true},{"radius",35.},{"height",20.},{"speed",5.},{"entry",1.},{"clockwise",true},{"targetOffset",0.},{"extendedDuration",0.},{"complete360",false}};
   bool migrate=false;for(auto i=defaults.begin();i!=defaults.end();++i)if(!j.contains(i.key())){j[i.key()]=i.value();migrate=true;}
@@ -382,7 +382,9 @@ public:
    if(!std::filesystem::exists(backup,ec)&&!ec)std::filesystem::copy_file(path,backup,std::filesystem::copy_options::none,ec);
    if(!ec){
     auto tmp=path;tmp+=L".dev9.tmp";std::ofstream out(tmp);out<<j.dump(2);out.close();
-    if(!out||!MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){std::filesystem::remove(tmp,ec);mod.getLogger().warn("New settings not saved; existing file preserved.");}
+    if(!out){std::filesystem::remove(tmp,ec);mod.getLogger().warn("Settings migration temporary write failed; existing file preserved.");}
+    else if(!MoveFileExW(tmp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){auto error=GetLastError();std::filesystem::remove(tmp,ec);mod.getLogger().warn("Settings migration replace failed (Win32 error {}); existing file preserved.",error);}
+    else mod.getLogger().info("Settings migration saved; duration slider key available.");
    }else mod.getLogger().warn("Settings backup failed; existing file preserved.");
   }
  }else{std::filesystem::create_directories(path.parent_path());std::ofstream out(path);out<<nlohmann::json{{"enabled",false},{"probeSleep",true},{"experimentalCamera",false},{"cinematicPresentation",true},{"radius",35.},{"height",20.},{"speed",5.},{"entry",1.},{"clockwise",true},{"targetOffset",0.},{"extendedDuration",0.},{"complete360",false}}.dump(2);}

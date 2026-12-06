@@ -1,3 +1,6 @@
+# Runtime log follow-up
+The 13:28–13:41 Dec 6 runtime log reported failed settings save and extendedDuration=0. Close the source JSON stream before Windows atomic replacement and log the exact error if replacement fails. This addresses a concrete file-sharing lifetime bug; live menu behavior still requires verification. Both old input symbol groups failed to resolve on the tested executable. Prior stock fade suppression did run, so the additional vignette path is needed; no claim of visual success until tested.
+
 # Dev9 presentation regression candidate
 
 Do not suppress the whole HUD. Prepare a local sleep UI gate before native rendering rather than waiting for final-view publication; retain the confirmed frame-only companion ABI. Add the exact SDK HudVignetteRenderer hook and scoped sleep-owner fade suppression without requiring a specific tint. Restore only matching unmodified values. Both are native candidates, not confirmed removal of shader/compositor darkness. Bed UI input guards still fail open when unavailable. Duration slider now first in General, with package assertion. Replace the whole mod folder (DLL, manifest and modmenu.json), preserving config; restart, open/refresh ModMenuBE. Sunrise remains unimplemented. Collect latest.log with exact hook status if the darkening or text persists.
