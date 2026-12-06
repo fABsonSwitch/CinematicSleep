@@ -22,6 +22,7 @@ public:
   return remaining&&remaining<=ttl?std::uint32_t(v>>32):0;
  }
 };
+inline bool sleepOwnedFade(bool owner,float alpha) noexcept {return owner&&std::isfinite(alpha)&&alpha>0.f&&alpha<=1.f;}
 inline bool stockSleepFade(bool owner,float r,float g,float b,float alpha) noexcept {
  constexpr float tol=.001f;
  return owner&&std::isfinite(alpha)&&alpha>0&&alpha<=1.f&&

@@ -46,7 +46,7 @@
 #pragma comment(lib,"version.lib")
 namespace cs_native {
 std::atomic<bool> enabled=false, probeSleep=true, experiment=false, presentationConfigured=true;
-constexpr char BuildId[]="CinematicSleep-dev9-candidate-20261206";
+constexpr char BuildId[]="CinematicSleep-dev9-presentation-fix-20261206";
 cs::Settings settings{}; // configured before installing hooks; never changed while enabled
 std::atomic<unsigned> generation{0};
 static std::atomic_uint32_t presentationSerial{0};
@@ -195,7 +195,7 @@ static FadeComponent* sleepFade(ClientInstance& client,LocalPlayer& player){
  return contextFade(player.getEntityContext().getRegistry());
 }
 class FrameSleepFade {
- LocalPlayer* owner{};void const* world{};FadeComponent* identity{};float alpha{},elapsed{};
+ LocalPlayer* owner{};void const* world{};FadeComponent* identity{};float alpha{},elapsed{},red{},green{},blue{};
  std::uint64_t id{};int dim{};
 public:
  FrameSleepFade()=default;
@@ -207,8 +207,8 @@ public:
   if(!p||p!=state.player||!p->mLevel||&p->getLevel()!=state.world||!p->isSleeping()||!p->hasRuntimeID())return false;
   auto* c=sleepFade(*client,*p);if(!c)return false;
   auto color=c->mColor.get();float a=c->mFadeAnimation->mCurrentValue;
-  if(!cs::stockSleepFade(static_cast<bool>(c->mPlayerWasSleeping),color.r,color.g,color.b,a))return false;
-  owner=p;world=&p->getLevel();identity=c;id=state.id;dim=state.dim;alpha=a;elapsed=c->mFadeAnimation->mElapsedTime;
+  if(!cs::sleepOwnedFade(static_cast<bool>(c->mPlayerWasSleeping),a))return false;
+  owner=p;world=&p->getLevel();identity=c;id=state.id;dim=state.dim;alpha=a;elapsed=c->mFadeAnimation->mElapsedTime;red=color.r;green=color.g;blue=color.b;
   c->mFadeAnimation->mCurrentValue=0.f;
   return true;
  }
@@ -222,8 +222,8 @@ public:
       static_cast<int>(p->getDimensionId())!=dim)return;
    auto* c=sleepFade(*client,*p);if(c!=expected)return;
    auto color=c->mColor.get();
-   if(cs::restoreSleepFade(static_cast<bool>(c->mPlayerWasSleeping),color.r,color.g,color.b,alpha,
-       static_cast<float>(c->mFadeAnimation->mCurrentValue),elapsed,static_cast<float>(c->mFadeAnimation->mElapsedTime)))
+   if(cs::sleepOwnedFade(static_cast<bool>(c->mPlayerWasSleeping),alpha)&&color.r==red&&color.g==green&&color.b==blue&&
+       static_cast<float>(c->mFadeAnimation->mCurrentValue)==0.f&&elapsed==static_cast<float>(c->mFadeAnimation->mElapsedTime))
     c->mFadeAnimation->mCurrentValue=alpha;
   }catch(...){}
  }
@@ -304,7 +304,9 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
   // A scoped early fade is needed if the native compositor samples before
   // final-view creation. Only use a preceding match with a freshly applied
   // pose in the same sleep session; never publish the ABI from this prediction.
-  if(submitted&&previousMatch&&!state.failed&&presentationConfigured.load())suppressSleepFade(true);
+  if(submitted&&!state.failed&&state.sleeping&&presentationConfigured.load()){
+   cs_native_presentation::prepareSleepFrame(true);suppressSleepFade(true);
+  }
   origin(partialTick);
   activeFade=nullptr;
  }

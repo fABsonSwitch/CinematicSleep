@@ -16,6 +16,14 @@
             "title": "General",
             "options": [
               {
+                "key": "extendedDuration",
+                "label": "Extended Cinematic Duration (seconds)",
+                "min": 0,
+                "max": 60,
+                "step": 1,
+                "description": "0 = normal duration. Extra local camera time after a corroborated morning wake."
+              },
+              {
                 "key": "enabled",
                 "label": "Enable Cinematic Sleep"
               },
@@ -74,14 +82,6 @@
                 "min": -20,
                 "max": 20,
                 "step": 1
-              },
-              {
-                "key": "extendedDuration",
-                "label": "Extended Cinematic Duration (seconds)",
-                "min": 0,
-                "max": 60,
-                "step": 1,
-                "description": "0 = normal duration. Extra local camera time after a corroborated morning wake."
               },
               {
                 "key": "complete360",

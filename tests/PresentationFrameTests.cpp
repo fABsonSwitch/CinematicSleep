@@ -7,6 +7,7 @@
 #include <iostream>
 using namespace cs;
 int main(){
+ assert(cs::sleepOwnedFade(true,.5f));assert(!cs::sleepOwnedFade(false,.5f));assert(!cs::sleepOwnedFade(true,0.f));assert(!cs::sleepOwnedFade(true,1.1f));
  PresentationFrame a,b;
  assert(exactBedScreen("in_bed_screen")&&exactBedScreen("bed.in_bed_screen"));
  assert(!exactBedScreen("sleep_settings")&&!exactBedScreen("hud_screen"));

@@ -1,3 +1,6 @@
+## Dev9 presentation regression candidate
+- Early local sleep gate, independent vignette suppression, broadened sleep-owner fade tint handling, preserve HUD render, prominent duration slider and package assertion.
+
 ## Dev9 candidate
 - Independent bounded post-wake camera hold, optional speed-limited complete orbit, live-pose return, explicit morning corroboration, static ModMenuBE controls and expanded presentation ABI lifetime.
 - Vanilla world time retained; gradual sunrise is not implemented pending safe native hook verification.

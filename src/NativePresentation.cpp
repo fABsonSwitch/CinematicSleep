@@ -11,6 +11,7 @@
 #include "mc/client/game/IClientInstance.h"
 #include "mc/client/player/LocalPlayer.h"
 #include "mc/client/gui/screens/ScreenView.h"
+#include "mc/client/gui/controls/renderers/HudVignetteRenderer.h"
 #include "mc/client/gui/screens/UIScene.h"
 #include "mc/client/gui/oreui/Scene.h"
 #include "mc/client/renderer/screen/MinecraftUIRenderContext.h"
@@ -26,12 +27,15 @@ namespace cs_native_presentation {
 static cs::PresentationFrame gate;
 static std::atomic_bool requested{false},legacyReady{false},oreReady{false};
 static std::atomic_bool revealed{false},postWakeFrame{false};
+static thread_local bool preparedSleep=false;
+static bool vignetteInstalled=false;
 static std::atomic_uint32_t revealTime{0};
 static std::uint32_t clockMs() noexcept {
  return static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
   std::chrono::steady_clock::now().time_since_epoch()).count());
 }
-void clear() noexcept {gate.clear();postWakeFrame.store(false,std::memory_order_release);}
+void clear() noexcept {gate.clear();postWakeFrame.store(false,std::memory_order_release);preparedSleep=false;}
+void prepareSleepFrame(bool prepared) noexcept {preparedSleep=prepared;}
 void resetSession() noexcept {clear();revealed=false;revealTime=0;}
 void setRequested(bool on) noexcept {requested=on;if(!on)resetSession();}
 void publish(std::uint32_t serial,bool postWake) noexcept {
@@ -58,8 +62,23 @@ std::uint32_t cameraActive() noexcept {
 // Require an exact known bed screen alias, or native isInBedScreen() plus
 // exact current screen identity. Never suppress an arbitrary sleep-named overlay.
 static bool bedName(std::string_view name) noexcept {return cs::exactBedScreen(name);}
-static bool uiActive() noexcept {return cameraActive()&&!revealed.load(std::memory_order_acquire);}
 static bool localSleeping() noexcept {try{auto c=ll::service::getClientInstance();auto* p=c?c->getLocalPlayer():nullptr;return p&&p->isSleeping();}catch(...){return false;}}
+static bool preparedOrMatched() noexcept {
+ if(!requested.load(std::memory_order_acquire)||(GetAsyncKeyState(VK_ESCAPE)&0x8000))return false;
+ if(!preparedSleep&&!gate.at(clockMs()))return false;
+ try {
+  auto c=ll::service::getClientInstance();auto* p=c?c->getLocalPlayer():nullptr;
+  return p&&p->isAlive()&&p->isSleeping()&&c->isPrimaryClient()&&c->isWorldActive()&&c->hasLevel()&&!c->isExitingLevel()&&
+   !c->isShowingPauseScreen()&&!c->isShowingDeathScreen()&&!c->isShowingServerForm()&&!c->isShowingLoadingScreen()&&!c->isShowingProgressScreen()&&!c->isShowingWorldProgressScreen()&&!c->isShowingRealmsProgressScreen()&&
+   cs::sleepScreenAllows(c->getScreenName())&&cs::sleepScreenAllows(c->getTopScreenName());
+ }catch(...){return false;}
+}
+static bool uiActive() noexcept {return preparedOrMatched()&&!revealed.load(std::memory_order_acquire);}
+LL_TYPE_INSTANCE_HOOK(SleepVignette,ll::memory::HookPriority::Lowest,HudVignetteRenderer,
+ &HudVignetteRenderer::$render,void,::MinecraftUIRenderContext& ctx,::IClientInstance& client,::UIControl& owner,int pass){
+ if(client.isPrimaryClient()&&preparedOrMatched())return;
+ origin(ctx,client,owner,pass);
+}
 template<class Scene> static bool isBedScene(Scene const& scene) noexcept {
  try {
   auto name=scene.getScreenName();
@@ -76,7 +95,7 @@ LL_TYPE_INSTANCE_HOOK(SleepLegacyView,ll::memory::HookPriority::Lowest,ScreenVie
  if(uiActive()){
   try{
    auto& ctx=reinterpret_cast<MinecraftUIRenderContext&>(context);
-   if(ctx.mClient.isPrimaryClient()&&((legacyReady.load()&&isBedScene(*this))||((legacyReady.load()||oreReady.load())&&getScreenName()=="hud_screen")))return;
+   if(ctx.mClient.isPrimaryClient()&&legacyReady.load()&&isBedScene(*this))return;
   }catch(...){clear();}
  }
  origin(context);
@@ -97,7 +116,7 @@ LL_TYPE_INSTANCE_HOOK(SleepOreView,ll::memory::HookPriority::Lowest,OreUI::Scene
 // cameraActive(); controller/touch can then use the restored native controls.
 // A short debounce also consumes the matching release/raw event.
 template<class Scene> static bool consumeHiddenInput(Scene const& scene,bool backendReady,bool activation) noexcept {
- if(!backendReady||!localSleeping()||!cameraActive()||!isBedScene(scene))return false;
+ if(!backendReady||!localSleeping()||!preparedOrMatched()||!isBedScene(scene))return false;
  if(revealed.load(std::memory_order_acquire))
   return std::uint32_t(clockMs()-revealTime.load(std::memory_order_relaxed))<250u;
  if(activation){revealTime=clockMs();revealed.store(true,std::memory_order_release);}
@@ -151,7 +170,7 @@ template<class Entries> static bool detachAll(Entries& entries) noexcept {
 }
 bool uninstall() noexcept {
  legacyReady=false;oreReady=false;resetSession();
- bool a=detachAll(legacyEntries),b=detachAll(oreEntries);return a&&b;
+ bool a=detachAll(legacyEntries),b=detachAll(oreEntries);bool v=true;if(vignetteInstalled){v=SleepVignette::unhook(true);if(v)vignetteInstalled=false;}return a&&b&&v;
 }
 static constexpr std::array legacySymbols={
  ::ll::memory::SymbolView{"?handleButtonPress@UIScene@@UEAAXIW4FocusImpact@@@Z"},
@@ -178,15 +197,17 @@ template<class Entries> static bool attachAll(Entries& entries) noexcept {
  catch(...){detachAll(entries);return false;}
 }
 bool install() noexcept {
- if(legacyReady.load()||oreReady.load())return true;
+ if(legacyReady.load()||oreReady.load()||vignetteInstalled)return true;
  try{
   std::array<void*,4> legacy{},ore{};
   bool l=resolveUnique(legacySymbols,legacy),o=resolveUnique(oreSymbols,ore);
   if(l&&o)for(auto* a:legacy)for(auto* b:ore)if(a==b){l=false;o=false;}
+  vignetteInstalled=SleepVignette::hook(true)==0;
   legacyReady=l&&attachAll(legacyEntries);
   oreReady=o&&attachAll(oreEntries);
   ll::mod::NativeMod::current()->getLogger().info("Dev8 presentation: legacy bed UI={} OreUI bed UI={}; camera ABI independent.",legacyReady.load(),oreReady.load());
-  return legacyReady.load()||oreReady.load();
+  ll::mod::NativeMod::current()->getLogger().info("Sleep HUD vignette hook={}",vignetteInstalled);
+  return legacyReady.load()||oreReady.load()||vignetteInstalled;
  }catch(...){uninstall();return false;}
 }
 // Stable ABI 1: optional consumer calls on the primary client render thread,

@@ -27,7 +27,7 @@ jobs:
         shell: pwsh
         run: |
           $source = Get-Content src/Native.cpp -Raw
-          if (!$source.Contains('CinematicSleep-dev9-candidate-20261206') -or !$source.Contains('Cinematic sleep view submitted') -or !$source.Contains('experimentalCamera')) {
+          if (!$source.Contains('CinematicSleep-dev9-presentation-fix-20261206') -or !$source.Contains('Cinematic sleep view submitted') -or !$source.Contains('experimentalCamera')) {
             throw 'Old diagnostic Native.cpp detected. Expected Dev9 source.'
           }
       - uses: xmake-io/github-action-setup-xmake@3a1a5dddfc7fa625d9a698738334bf55655a861a
@@ -62,17 +62,21 @@ jobs:
           $dll = Get-ChildItem bin/CinematicSleep -Filter *.dll -Recurse | Select-Object -First 1
           if (!$dll) { throw 'Native DLL missing' }
           $binary = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($dll.FullName))
-          if (!$binary.Contains('CinematicSleep-dev9-candidate-20261206') -or !$binary.Contains('Cinematic sleep view submitted') -or !$binary.Contains('experimentalCamera') -or $binary.Contains('Diagnostic only: read-only sleep probe')) {
+          if (!$binary.Contains('CinematicSleep-dev9-presentation-fix-20261206') -or !$binary.Contains('Cinematic sleep view submitted') -or !$binary.Contains('experimentalCamera') -or $binary.Contains('Diagnostic only: read-only sleep probe')) {
             throw 'Wrong DLL: the experimental camera implementation is missing.'
           }
           if (!(Test-Path bin/CinematicSleep/manifest.json)) { throw 'Manifest missing' }
           Copy-Item COPYING,COPYING.LESSER,NOTICE.txt bin/CinematicSleep/
           'DEV9 CAMERA CANDIDATE. Native runtime, wake timing, font companion and shader behavior require live testing. Authoritative gradual sunrise is not implemented.' | Set-Content bin/CinematicSleep/RUNTIME_VALIDATION.txt
           $hash = (Get-FileHash $dll.FullName -Algorithm SHA256).Hash
-          "build=CinematicSleep-dev9-candidate-20261206`ncommit=$env:GITHUB_SHA`nsha256=$hash" | Set-Content bin/CinematicSleep/BUILD_ID.txt
+          "build=CinematicSleep-dev9-presentation-fix-20261206`ncommit=$env:GITHUB_SHA`nsha256=$hash" | Set-Content bin/CinematicSleep/BUILD_ID.txt
           Get-ChildItem src,tests -Recurse -File | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize | Out-String -Width 300 | Set-Content bin/CinematicSleep/SOURCE_SHA256.txt
           Copy-Item config/settings.json bin/CinematicSleep/settings.example.json
           Copy-Item modmenu.json bin/CinematicSleep/
+          if (!(Test-Path bin/CinematicSleep/modmenu.json)) { throw 'Missing menu adapter' }
+          $menu = Get-Content bin/CinematicSleep/modmenu.json -Raw | ConvertFrom-Json
+          $slider = @($menu.config.files.sections.options | Where-Object { $_.key -eq 'extendedDuration' })
+          if ($slider.Count -ne 1 -or $slider[0].max -ne 60 -or $slider[0].min -ne 0) { throw 'Missing or invalid cinematic duration slider' }
           Copy-Item README.md,CHANGELOG.md bin/CinematicSleep/
           if (!$binary.Contains('csCinematicPresentationFrame') -or !$binary.Contains('csCinematicPresentationAbi') -or !$binary.Contains('Dev7 stock sleep camera fade suppressed')) { throw 'Dev7 presentation implementation missing' }
       - name: Dev9 candidate artifact

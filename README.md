@@ -1,3 +1,7 @@
+# Dev9 presentation regression candidate
+
+Do not suppress the whole HUD. Prepare a local sleep UI gate before native rendering rather than waiting for final-view publication; retain the confirmed frame-only companion ABI. Add the exact SDK HudVignetteRenderer hook and scoped sleep-owner fade suppression without requiring a specific tint. Restore only matching unmodified values. Both are native candidates, not confirmed removal of shader/compositor darkness. Bed UI input guards still fail open when unavailable. Duration slider now first in General, with package assertion. Replace the whole mod folder (DLL, manifest and modmenu.json), preserving config; restart, open/refresh ModMenuBE. Sunrise remains unimplemented. Collect latest.log with exact hook status if the darkening or text persists.
+
 # Dev9 candidate — extended local camera and optional full orbit
 
 The 0–60 second extension defaults to zero; Complete 360° Orbit defaults OFF. A positive extension begins only on a local sleep-to-awake edge corroborated by a next-morning absolute clock sample; if time sync arrives late or the wake is ambiguous, the camera fails open to normal. Return blends toward the current native camera. Escape or unsafe screens cancel. ModMenuBE uses documented static configuration; restart required. Existing configs and legacy experimentalCamera key retained, new menu fields migrate with a backup. Ordinary awake frames do not run the additional screen-name checks. ABI 1 now publishes matched post-wake frames too; actual bed input guards remain bed-only.
