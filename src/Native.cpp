@@ -47,7 +47,7 @@
 #pragma comment(lib,"version.lib")
 namespace cs_native {
 std::atomic<bool> enabled=false, probeSleep=true, experiment=false, presentationConfigured=true;
-constexpr char BuildId[]="CinematicSleep-dev9-presentation-fix-20261206";
+constexpr char BuildId[]="CinematicSleep-dev9-sleep-render-r2";
 cs::Settings settings{}; // primary render thread after startup
 static std::filesystem::path settingsPath;
 static std::optional<std::filesystem::file_time_type> settingsStamp;
@@ -62,10 +62,11 @@ static cs::Settings readCameraSettings(nlohmann::json const& j){
  cs::Settings c;c.radius=j.value("radius",35.);c.height=j.value("height",20.);c.speed=j.value("speed",5.);c.entry=j.value("entry",1.);
  c.clockwise=j.value("clockwise",true);c.targetOffset=j.value("targetOffset",0.);c.postWakeHold=j.value("extendedDuration",0.);c.complete360=j.value("complete360",false);c.normalize();return c;
 }
-static void refreshCameraSettings(double t) noexcept {
- if(t<settingsNextCheck)return;settingsNextCheck=t+.5;
+static void refreshCameraSettings(double t,bool readAtWake=false) noexcept {
+ if(!readAtWake&&t<settingsNextCheck)return;
+ settingsNextCheck=t+.5;
  try {
-  std::error_code ec;auto stamp=std::filesystem::last_write_time(settingsPath,ec);if(ec||(settingsStamp&&*settingsStamp==stamp))return;
+  std::error_code ec;auto stamp=std::filesystem::last_write_time(settingsPath,ec);if(ec||(!readAtWake&&settingsStamp&&*settingsStamp==stamp))return;
   std::ifstream in(settingsPath);auto j=nlohmann::json::parse(in);
   auto next=readCameraSettings(j);
   bool on=j.value("enabled",false),camera=j.value("experimentalCamera",false),presentation=j.value("cinematicPresentation",true),probe=j.value("probeSleep",true);
@@ -217,7 +218,7 @@ static FadeComponent* sleepFade(ClientInstance& client,LocalPlayer& player){
  return contextFade(player.getEntityContext().getRegistry());
 }
 class FrameSleepFade {
- LocalPlayer* owner{};void const* world{};FadeComponent* identity{};float alpha{},elapsed{},red{},green{},blue{};
+ LocalPlayer* owner{};void const* world{};FadeComponent* identity{};float alpha{},elapsed{},red{},green{},blue{},tintAlpha{};
  std::uint64_t id{};int dim{};
 public:
  FrameSleepFade()=default;
@@ -230,8 +231,11 @@ public:
   if(!p||p!=state.player||!p->mLevel||&p->getLevel()!=state.world||!p->isSleeping()||!p->hasRuntimeID())return false;
   auto* c=sleepFade(*client,*p);if(!c)return false;
   auto color=c->mColor.get();float a=c->mFadeAnimation->mCurrentValue;
-  if(!cs::sleepOwnedFade(static_cast<bool>(c->mPlayerWasSleeping),a))return false;
+  if(!c->mPlayerWasSleeping||!std::isfinite(a)||a<0.f||a>1.f||
+     !std::isfinite(color.a)||color.a<0.f||color.a>1.f||(a==0.f&&color.a==0.f))return false;
   owner=p;world=&p->getLevel();identity=c;id=state.id;dim=state.dim;alpha=a;elapsed=c->mFadeAnimation->mElapsedTime;red=color.r;green=color.g;blue=color.b;
+  tintAlpha=color.a;
+  c->mColor.get().a=0.f;
   c->mFadeAnimation->mCurrentValue=0.f;
   return true;
  }
@@ -245,8 +249,9 @@ public:
       static_cast<int>(p->getDimensionId())!=dim)return;
    auto* c=sleepFade(*client,*p);if(c!=expected)return;
    auto color=c->mColor.get();
-   if(cs::sleepOwnedFade(static_cast<bool>(c->mPlayerWasSleeping),alpha)&&color.r==red&&color.g==green&&color.b==blue&&
-       static_cast<float>(c->mFadeAnimation->mCurrentValue)==0.f&&elapsed==static_cast<float>(c->mFadeAnimation->mElapsedTime))
+   if(!c->mPlayerWasSleeping||color.r!=red||color.g!=green||color.b!=blue)return;
+   if(color.a==0.f)c->mColor.get().a=tintAlpha;
+   if(static_cast<float>(c->mFadeAnimation->mCurrentValue)==0.f&&elapsed==static_cast<float>(c->mFadeAnimation->mElapsedTime))
     c->mFadeAnimation->mCurrentValue=alpha;
   }catch(...){}
  }
@@ -267,7 +272,8 @@ thread_local FrameCameraScope* activeScope=nullptr;
 // The active scope is cleared even if the frame fails or the shot is cancelled.
 LL_TYPE_INSTANCE_HOOK(SleepFirstPerson,ll::memory::HookPriority::Lowest,ItemInHandRenderer,
  &ItemInHandRenderer::renderFirstPerson,void,::BaseActorRenderContext& context,::Matrix const& prevProj,::ItemContextFlags flags){
- if(activeScope&&submitted&&enabled.load()&&presentationConfigured.load()&&mClient.get().isPrimaryClient()&&mClient.get().getLocalPlayer()==state.player)return;
+ IClientInstance& client=mClient;
+ if(activeScope&&submitted&&enabled.load()&&presentationConfigured.load()&&client.isPrimaryClient()&&client.getLocalPlayer()==state.player)return;
  origin(context,prevProj,flags);
 }
 thread_local bool frameInProgress=false;
@@ -297,11 +303,12 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
    auto const sampleTime=(sleeping||waking||state.wakePending)?p->getLevel().getTime():-1;
    if(sleeping&&state.initialSleepTime>=0&&cs::morningAfter(state.initialSleepTime,sampleTime))state.morningSeen=true;
    if(waking){
+     refreshCameraSettings(now(),true);
     state.wakeObservedAt=now();state.wakePending=settings.postWakeHold>0&&!state.failed&&state.orbit.active();
     if(probeSleep)logger().info("Wake sample: initial={} current={} duration={} morningSeen={}",state.initialSleepTime,sampleTime,settings.postWakeHold,state.morningSeen);
    }
    bool naturalWake=state.wakePending&&(state.morningSeen||cs::morningAfter(state.initialSleepTime,sampleTime));
-   if(state.wakePending&&(naturalWake||now()-state.wakeObservedAt>.75))state.wakePending=false;
+    if(state.wakePending&&(naturalWake||now()-state.wakeObservedAt>2.0))state.wakePending=false;
    if(!state.seen||state.sleeping!=sleeping){
     previousMatch=false;cs_native_presentation::resetSession();state.fadeObserved=false;state.fadeMissLogged=false;
     if(sleeping||!state.seen){

@@ -32,8 +32,17 @@ inline bool restoreSleepFade(bool owner,float r,float g,float b,float previous,f
  return current==0.f&&previousElapsed==currentElapsed&&stockSleepFade(owner,r,g,b,previous);
 }
 inline constexpr bool exactBedScreen(std::string_view s) noexcept {
- return s=="in_bed_screen"||s=="sleep_screen"||s=="bed_screen"||s=="bed.in_bed_screen";
+ return s=="in_bed_screen"||s=="sleep_screen"||s=="bed_screen"||s=="bed.in_bed_screen"||s=="bed.sleep_screen";
 }
+inline constexpr bool cinematicHud(std::string_view name) noexcept {
+ return name=="hud_screen"||name=="hud.hud_screen"||name=="hud_crosshair_overlay";
+}
+inline bool sleepCover(float x0,float y0,float x1,float y1,float w,float h,float r,float g,float b,float a) noexcept {
+ if(!(w>0&&h>0&&x0<=1&&y0<=1&&x1>=w-1&&y1>=h-1&&a>0&&a<=1))return false;
+ return (r==0.f&&g==0.f&&b==0.f)||stockSleepFade(true,r,g,b,a);
+}
+// Wait for the input used to enter bed to be released before it can reveal controls.
+inline constexpr bool revealAfterRelease(bool armed,bool held) noexcept {return armed&&held;}
 inline bool presentationAllowed(bool configured,bool poseApplied,bool matched,bool failed,
  bool localSleeping,bool safeScreen,bool escape) noexcept {
  return configured&&poseApplied&&matched&&!failed&&localSleeping&&safeScreen&&!escape;

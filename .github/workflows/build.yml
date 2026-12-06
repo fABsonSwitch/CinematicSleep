@@ -27,7 +27,7 @@ jobs:
         shell: pwsh
         run: |
           $source = Get-Content src/Native.cpp -Raw
-          if (!$source.Contains('CinematicSleep-dev9-presentation-fix-20261206') -or !$source.Contains('Cinematic sleep view submitted') -or !$source.Contains('experimentalCamera')) {
+          if (!$source.Contains('CinematicSleep-dev9-sleep-render-r2') -or !$source.Contains('Cinematic sleep view submitted') -or !$source.Contains('experimentalCamera')) {
             throw 'Old diagnostic Native.cpp detected. Expected Dev9 source.'
           }
       - uses: xmake-io/github-action-setup-xmake@3a1a5dddfc7fa625d9a698738334bf55655a861a
@@ -62,14 +62,14 @@ jobs:
           $dll = Get-ChildItem bin/CinematicSleep -Filter *.dll -Recurse | Select-Object -First 1
           if (!$dll) { throw 'Native DLL missing' }
           $binary = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($dll.FullName))
-          if (!$binary.Contains('CinematicSleep-dev9-presentation-fix-20261206') -or !$binary.Contains('Cinematic sleep view submitted') -or !$binary.Contains('experimentalCamera') -or $binary.Contains('Diagnostic only: read-only sleep probe')) {
+          if (!$binary.Contains('CinematicSleep-dev9-sleep-render-r2') -or !$binary.Contains('Cinematic sleep view submitted') -or !$binary.Contains('experimentalCamera') -or $binary.Contains('Diagnostic only: read-only sleep probe')) {
             throw 'Wrong DLL: the experimental camera implementation is missing.'
           }
           if (!(Test-Path bin/CinematicSleep/manifest.json)) { throw 'Manifest missing' }
           Copy-Item COPYING,COPYING.LESSER,NOTICE.txt bin/CinematicSleep/
           'DEV9 CAMERA CANDIDATE. Native runtime, wake timing, font companion and shader behavior require live testing. Authoritative gradual sunrise is not implemented.' | Set-Content bin/CinematicSleep/RUNTIME_VALIDATION.txt
           $hash = (Get-FileHash $dll.FullName -Algorithm SHA256).Hash
-          "build=CinematicSleep-dev9-presentation-fix-20261206`ncommit=$env:GITHUB_SHA`nsha256=$hash" | Set-Content bin/CinematicSleep/BUILD_ID.txt
+          "build=CinematicSleep-dev9-sleep-render-r2`ncommit=$env:GITHUB_SHA`nsha256=$hash" | Set-Content bin/CinematicSleep/BUILD_ID.txt
           Get-ChildItem src,tests -Recurse -File | Get-FileHash -Algorithm SHA256 | Format-Table -AutoSize | Out-String -Width 300 | Set-Content bin/CinematicSleep/SOURCE_SHA256.txt
           Copy-Item config/settings.json bin/CinematicSleep/settings.example.json
           Copy-Item modmenu.json bin/CinematicSleep/

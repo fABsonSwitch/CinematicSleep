@@ -9,9 +9,16 @@ using namespace cs;
 int main(){
  assert(cs::sleepOwnedFade(true,.5f));assert(!cs::sleepOwnedFade(false,.5f));assert(!cs::sleepOwnedFade(true,0.f));assert(!cs::sleepOwnedFade(true,1.1f));
  PresentationFrame a,b;
+ assert(!revealAfterRelease(false,true)&&!revealAfterRelease(false,false));
+ assert(!revealAfterRelease(true,false)&&revealAfterRelease(true,true));
+ assert(cinematicHud("hud_screen")&&cinematicHud("hud.hud_screen")&&!cinematicHud("pause_screen"));
  assert(exactBedScreen("in_bed_screen")&&exactBedScreen("bed.in_bed_screen"));
  assert(!exactBedScreen("sleep_settings")&&!exactBedScreen("hud_screen"));
  constexpr float r=16.f/255.f, z=32.f/255.f;
+ assert(sleepCover(0,0,200,100,200,100,0,0,0,.5f));
+ assert(sleepCover(0,0,200,100,200,100,r,r,z,.8f));
+ assert(!sleepCover(3,0,200,100,200,100,0,0,0,.5f));
+ assert(!sleepCover(0,0,200,100,200,100,0,.4f,0,.5f));
  assert(stockSleepFade(true,r,r,z,.8f));
  assert(!stockSleepFade(false,r,r,z,.8f)&&!stockSleepFade(true,0,0,0,.8f));
  assert(!stockSleepFade(true,r,r,z,0)&&!stockSleepFade(true,r,r,z,1.1f));

@@ -4,8 +4,10 @@ namespace cs {
 // Only a forward next-morning sample corroborates an actual sleep-to-awake edge.
 // Unknown clock ordering, external discontinuities and same-day manual wake fail open.
 inline bool morningAfter(std::int64_t initial,std::int64_t current) noexcept {
- return initial>=0&&current>=0&&initial%24000>=12000&&
-        current/24000==initial/24000+1&&current%24000<=2000;
+ if(initial<0||current<0||current%24000>2000)return false;
+ // A client may receive a wrapped time-of-day at the night-to-morning edge.
+ if(initial<24000&&initial>=12000&&current<initial)return true;
+ return current/24000==initial/24000+1;
 }
 // Each client owns its own session; no world-clock, input or bed mutation.
 class SleepOrbit {

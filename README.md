@@ -1,3 +1,9 @@
+# Dev9 sleep rendering update
+
+The click used to enter bed can be held until release. A fresh click or Tab reveals the native controls. While the camera is active, the ordinary HUD and the bed screen are both eligible for suppression. The independent Day Counter can draw through LeviLamina's outer UI event. The renderer also masks the local sleep fade, its colour opacity and the stock full-screen dark fill during the shot.
+
+Save Extended Cinematic Duration in ModMenuBE while playing. The camera reads the saved value again at wake, accepts a wrapped night-to-morning clock and allows two seconds for the server's morning time to arrive. The slider controls extra local camera time after wake. The world clock continues to follow vanilla sleep.
+
 # Post-wake first-person and HUD regression
 The exact SDK ItemInHandRenderer::renderFirstPerson pass is now conditionally suppressed inside a submitted local aerial camera frame only. No options or player perspective are changed. Normal HUD draw is suppressed only on confirmed post-wake frames; legacy outer UI events remain available for Day Counter. Native pass ordering, TACZ custom viewmodels and HUD composition still require gameplay verification. No promise that all third-party hand/HUD paths are covered.
 
