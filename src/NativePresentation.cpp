@@ -28,7 +28,7 @@ static cs::PresentationFrame gate;
 static std::atomic_bool requested{false},legacyReady{false},oreReady{false};
 static std::atomic_bool revealed{false},postWakeFrame{false};
 static thread_local bool preparedSleep=false;
-static bool vignetteInstalled=false;
+static bool vignetteInstalled=false,legacyDrawInstalled=false,oreDrawInstalled=false;
 static std::atomic_uint32_t revealTime{0};
 static std::uint32_t clockMs() noexcept {
  return static_cast<std::uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -73,7 +73,11 @@ static bool preparedOrMatched() noexcept {
    cs::sleepScreenAllows(c->getScreenName())&&cs::sleepScreenAllows(c->getTopScreenName());
  }catch(...){return false;}
 }
-static bool uiActive() noexcept {return preparedOrMatched()&&!revealed.load(std::memory_order_acquire);}
+static bool uiActive() noexcept {
+ if(!preparedOrMatched())return false;
+ if((GetAsyncKeyState(VK_LBUTTON)&0x8000)||(GetAsyncKeyState(VK_RBUTTON)&0x8000)||(GetAsyncKeyState(VK_TAB)&0x8000))revealed=true;
+ return !revealed.load(std::memory_order_acquire);
+}
 LL_TYPE_INSTANCE_HOOK(SleepVignette,ll::memory::HookPriority::Lowest,HudVignetteRenderer,
  &HudVignetteRenderer::$render,void,::MinecraftUIRenderContext& ctx,::IClientInstance& client,::UIControl& owner,int pass){
  if(client.isPrimaryClient()&&preparedOrMatched())return;
@@ -95,7 +99,7 @@ LL_TYPE_INSTANCE_HOOK(SleepLegacyView,ll::memory::HookPriority::Lowest,ScreenVie
  if(uiActive()){
   try{
    auto& ctx=reinterpret_cast<MinecraftUIRenderContext&>(context);
-   if(ctx.mClient.isPrimaryClient()&&legacyReady.load()&&isBedScene(*this))return;
+   if(ctx.mClient.isPrimaryClient()&&legacyDrawInstalled&&isBedScene(*this))return;
   }catch(...){clear();}
  }
  origin(context);
@@ -104,7 +108,7 @@ LL_TYPE_INSTANCE_HOOK(SleepLegacyView,ll::memory::HookPriority::Lowest,ScreenVie
 // skip only drawing and prevent hidden bed controls receiving new activation input.
 LL_TYPE_INSTANCE_HOOK(SleepOreView,ll::memory::HookPriority::Lowest,OreUI::Scene,
  &OreUI::Scene::$render,void,::ScreenContext& context,::FrameRenderObject const& object){
- if(oreReady.load()&&uiActive()&&isBedScene(*this))return;
+ if(oreDrawInstalled&&uiActive()&&isBedScene(*this))return;
  origin(context,object);
 }
 // The SDK declares $ thunks for these virtual methods but does not export them
@@ -158,8 +162,8 @@ struct HookEntry{int(*attach)();bool(*detach)();bool installed=false;};
 template<class H> int attach(){return H::hook(true);}
 template<class H> bool detach(){return H::unhook(true);}
 #define CS_ENTRY(H) HookEntry{&attach<H>,&detach<H>,false}
-static std::array legacyEntries={CS_ENTRY(SleepLegacyPress),CS_ENTRY(SleepLegacyRelease),CS_ENTRY(SleepLegacyPointer),CS_ENTRY(SleepLegacyRaw),CS_ENTRY(SleepLegacyView)};
-static std::array oreEntries={CS_ENTRY(SleepOrePress),CS_ENTRY(SleepOreRelease),CS_ENTRY(SleepOrePointer),CS_ENTRY(SleepOreRaw),CS_ENTRY(SleepOreView)};
+static std::array legacyEntries={CS_ENTRY(SleepLegacyPress),CS_ENTRY(SleepLegacyRelease),CS_ENTRY(SleepLegacyPointer),CS_ENTRY(SleepLegacyRaw)};
+static std::array oreEntries={CS_ENTRY(SleepOrePress),CS_ENTRY(SleepOreRelease),CS_ENTRY(SleepOrePointer),CS_ENTRY(SleepOreRaw)};
 #undef CS_ENTRY
 template<class Entries> static bool detachAll(Entries& entries) noexcept {
  bool ok=true;
@@ -170,7 +174,10 @@ template<class Entries> static bool detachAll(Entries& entries) noexcept {
 }
 bool uninstall() noexcept {
  legacyReady=false;oreReady=false;resetSession();
- bool a=detachAll(legacyEntries),b=detachAll(oreEntries);bool v=true;if(vignetteInstalled){v=SleepVignette::unhook(true);if(v)vignetteInstalled=false;}return a&&b&&v;
+ bool a=detachAll(legacyEntries),b=detachAll(oreEntries);bool v=true,l=true,o=true;
+ if(vignetteInstalled){v=SleepVignette::unhook(true);if(v)vignetteInstalled=false;}
+ if(legacyDrawInstalled){l=SleepLegacyView::unhook(true);if(l)legacyDrawInstalled=false;}
+ if(oreDrawInstalled){o=SleepOreView::unhook(true);if(o)oreDrawInstalled=false;}return a&&b&&v&&l&&o;
 }
 static constexpr std::array legacySymbols={
  ::ll::memory::SymbolView{"?handleButtonPress@UIScene@@UEAAXIW4FocusImpact@@@Z"},
@@ -197,17 +204,20 @@ template<class Entries> static bool attachAll(Entries& entries) noexcept {
  catch(...){detachAll(entries);return false;}
 }
 bool install() noexcept {
- if(legacyReady.load()||oreReady.load()||vignetteInstalled)return true;
+ if(legacyReady.load()||oreReady.load()||vignetteInstalled||legacyDrawInstalled||oreDrawInstalled)return true;
  try{
   std::array<void*,4> legacy{},ore{};
   bool l=resolveUnique(legacySymbols,legacy),o=resolveUnique(oreSymbols,ore);
   if(l&&o)for(auto* a:legacy)for(auto* b:ore)if(a==b){l=false;o=false;}
-  vignetteInstalled=SleepVignette::hook(true)==0;
+  try{vignetteInstalled=SleepVignette::hook(true)==0;}catch(...){}
+  try{legacyDrawInstalled=SleepLegacyView::hook(true)==0;}catch(...){}
+  try{oreDrawInstalled=SleepOreView::hook(true)==0;}catch(...){}
   legacyReady=l&&attachAll(legacyEntries);
   oreReady=o&&attachAll(oreEntries);
   ll::mod::NativeMod::current()->getLogger().info("Dev8 presentation: legacy bed UI={} OreUI bed UI={}; camera ABI independent.",legacyReady.load(),oreReady.load());
   ll::mod::NativeMod::current()->getLogger().info("Sleep HUD vignette hook={}",vignetteInstalled);
-  return legacyReady.load()||oreReady.load()||vignetteInstalled;
+  ll::mod::NativeMod::current()->getLogger().info("Independent bed draw hooks: legacy={} OreUI={}",legacyDrawInstalled,oreDrawInstalled);
+  return legacyReady.load()||oreReady.load()||vignetteInstalled||legacyDrawInstalled||oreDrawInstalled;
  }catch(...){uninstall();return false;}
 }
 // Stable ABI 1: optional consumer calls on the primary client render thread,

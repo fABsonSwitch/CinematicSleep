@@ -9,7 +9,7 @@
       {
         "path": "config/settings.json",
         "title": "Cinematic Sleep",
-        "restartRequired": true,
+        "restartRequired": false,
         "listedOnly": true,
         "sections": [
           {

@@ -37,12 +37,14 @@ public:
  void cancel() noexcept {active_=postWake_=false;cancelled_=true;pending_=false;}
  void suspend(double now) noexcept {paused_=true;last_=now;}
  std::optional<Pose> frame(double now,std::uint64_t context,bool sleeping,bool allowed,Vec bed,Pose live,Settings s,
-                           bool temporary=false,bool nativeBed=false,bool naturalWake=false) noexcept {
+                           bool temporary=false,bool nativeBed=false,bool naturalWake=false,bool waitingForMorning=false) noexcept {
   if(!context||!std::isfinite(now)||!valid(live)||!finite(bed)){reset();return {};}
   if(context_!=context){reset();context_=context;}
   if(!sleeping){
+   if(wasSleeping_&&waitingForMorning&&!naturalWake&&active_&&!cancelled_&&allowed){last_=now;paused_=false;return shown_;}
    if(wasSleeping_){
     wasSleeping_=false;awakeSeen_=true;previous_=live;
+    s.normalize();cfg_.postWakeHold=s.postWakeHold;cfg_.complete360=s.complete360;
     if(active_&&!cancelled_&&allowed&&naturalWake&&cfg_.postWakeHold>0){
      postWake_=true;paused_=false;wakeAt_=now;wakeSpeed_=cfg_.speed;ramp_=std::min(1.,cfg_.postWakeHold*.5);
      if(cfg_.complete360){

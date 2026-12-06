@@ -56,6 +56,11 @@ int main(){
  assert(std::abs(complete->eye.x-begin->eye.x)<1e-6&&std::abs(complete->eye.z-begin->eye.z)<1e-6);
  auto runExtended=[&](int fps){SleepOrbit q;q.frame(0,1,false,true,bed,p,full);q.frame(1,1,true,true,bed,p,full);for(int i=1;i<=fps*2;++i)q.frame(1.+double(i)/fps,1,true,true,bed,p,full);q.frame(3,1,false,true,bed,p,full,false,false,true);std::optional<Pose> v;for(int i=1;i<=fps*15;++i)v=q.frame(3.+double(i)/fps,1,false,true,bed,p,full);return *v;};
  auto e30=runExtended(30);for(int fps:{60,120,144}){auto e=runExtended(fps);assert(std::abs(e.eye.x-e30.eye.x)<1e-6&&std::abs(e.eye.z-e30.eye.z)<1e-6);}
+ SleepOrbit delayed;Settings late=cfg;late.postWakeHold=0;delayed.frame(0,1,false,true,bed,p,late);assert(delayed.frame(1,1,true,true,bed,p,late));late.postWakeHold=20;
+ assert(delayed.frame(2,1,false,true,bed,p,late,false,false,false,true));
+ assert(delayed.frame(2.4,1,false,true,bed,p,late,false,false,true)&&delayed.postWake());
+ assert(delayed.frame(10,1,false,true,bed,p,late));
+ std::cout<<"PASS: live duration at wake and delayed authoritative morning sample\n";
  std::cout<<"PASS: full orbit with sufficient duration, transient post-wake recovery, equal-time extended paths\n";
  std::cout<<"PASS: verified morning-edge model, post-wake hold, return, cancellation and context cleanup\n";
  std::cout<<"PASS: independent simulated host/guest, 60-second wait, immediate local wake, same-day wake, cancel latch, context change, denied activation, equal-time orbit at 30/60/120/144 FPS\n";
