@@ -33,6 +33,7 @@ static cs::PresentationFrame gate;
 static std::atomic_bool requested{false},legacyReady{false},oreReady{false};
 static std::atomic_bool revealed{false},inputArmed{false},postWakeFrame{false};
 static thread_local bool preparedSleep=false,preparedAfterWake=false;
+static thread_local bool sleepSceneLogged=false;
 static bool vignetteInstalled=false,coverInstalled=false,legacyDrawInstalled=false,oreDrawInstalled=false,cursorInstalled=false;
 static std::atomic_uint32_t revealTime{0};
 static std::uint32_t clockMs() noexcept {
@@ -41,7 +42,7 @@ static std::uint32_t clockMs() noexcept {
 }
 void clear() noexcept {gate.clear();postWakeFrame.store(false,std::memory_order_release);preparedSleep=false;preparedAfterWake=false;}
 void prepareFrame(bool asleep,bool afterWake) noexcept {preparedSleep=asleep;preparedAfterWake=afterWake;}
-void resetSession() noexcept {clear();revealed=false;inputArmed=false;revealTime=0;}
+void resetSession() noexcept {clear();revealed=false;inputArmed=false;revealTime=0;sleepSceneLogged=false;}
 void setRequested(bool on) noexcept {requested=on;if(!on)resetSession();}
 void publish(std::uint32_t serial,bool postWake) noexcept {
  if(requested.load(std::memory_order_relaxed)){
@@ -109,7 +110,7 @@ LL_TYPE_INSTANCE_HOOK(SleepCover,ll::memory::HookPriority::Lowest,ScreenRenderer
   GuiData const& gui=*guiRef;
   ScreenSizeData const& sizes=gui.mScreenSizeData;
   Vec2 const& size=sizes.clientUIScreenSize;
-  if(gui.mScreenSizeDataValid&&cs::sleepCover(x0,y0,x1,y1,size.x,size.y,color.r,color.g,color.b,color.a)&&uiActive())return;
+  if(gui.mScreenSizeDataValid&&cs::sleepCover(x0,y0,x1,y1,size.x,size.y,color.r,color.g,color.b,color.a)&&preparedOrMatched())return;
  }
  origin(ctx,x0,y0,x1,y1,color);
 }
@@ -118,6 +119,9 @@ template<class Scene> static bool isBedScene(Scene const& scene) noexcept {
   auto name=scene.getScreenName();
   if(!localSleeping())return false;
   if(bedName(name))return true;
+  // Bedrock 26.60.5 reports the actual sleep surface as HBUI gameplay,
+  // even with isInBedScreen()==false. Restrict this alias to local sleep.
+  if(cs::hbuiSleepSurface(name))return true;
   auto client=ll::service::getClientInstance();
   return client&&client->isInBedScreen()&&!name.empty()&&name!="hud_screen"&&cs::sleepScreenAllows(name)&&name==client->getScreenName();
  }catch(...){return false;}
@@ -144,7 +148,10 @@ LL_TYPE_INSTANCE_HOOK(SleepLegacyView,ll::memory::HookPriority::Lowest,ScreenVie
 LL_TYPE_INSTANCE_HOOK(SleepOreView,ll::memory::HookPriority::Lowest,OreUI::Scene,
  &OreUI::Scene::$render,void,::ScreenContext& context,::FrameRenderObject const& object){
  if(postWakeHudActive()&&cs::cinematicHud(getScreenName()))return;
- if(oreDrawInstalled&&uiActive()&&(cs::cinematicHud(getScreenName())||isBedScene(*this)))return;
+ if(oreDrawInstalled&&uiActive()&&(cs::cinematicHud(getScreenName())||isBedScene(*this))){
+  if(!sleepSceneLogged){sleepSceneLogged=true;ll::mod::NativeMod::current()->getLogger().info("Cinematic sleep native OreUI draw suppressed: {}",getScreenName());}
+  return;
+ }
  origin(context,object);
 }
 // The SDK declares $ thunks for these virtual methods but does not export them
