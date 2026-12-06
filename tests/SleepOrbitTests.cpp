@@ -51,6 +51,14 @@ int main(){
  auto end=shot.frame(12.99,1,false,true,{99,64,99},p,ext);assert(end&&shot.postWake());
  Pose moved{{10,65,20},0,0,70};auto returning=shot.frame(13.5,1,false,true,bed,moved,ext);assert(returning&&shot.postWake());
  assert(!shot.frame(14.01,1,false,true,bed,moved,ext)&&!shot.active());
+ Settings partial=ext;partial.complete360=false;partial.speed=5;partial.postWakeHold=6;
+ SleepOrbit partialShot;assert(!partialShot.frame(0,1,false,true,bed,p,partial));
+ assert(partialShot.frame(1,1,true,true,bed,p,partial));
+ assert(partialShot.frame(2,1,false,true,bed,p,partial,false,false,true)&&partialShot.postWake());
+ assert(!partialShot.frame(2.2,1,false,false,bed,p,partial,true)&&partialShot.postWake());
+ assert(partialShot.frame(2.5,1,false,true,bed,p,partial)&&partialShot.postWake());
+ assert(partialShot.frame(7.9,1,false,true,bed,p,partial));
+ assert(!partialShot.frame(9.1,1,false,true,bed,p,partial)&&!partialShot.active());
  SleepOrbit cancel;cancel.frame(0,1,false,true,bed,p,ext);cancel.frame(1,1,true,true,bed,p,ext);assert(!cancel.frame(2,1,false,true,bed,p,ext));
  SleepOrbit interrupted;interrupted.frame(0,1,false,true,bed,p,ext);interrupted.frame(1,1,true,true,bed,p,ext);assert(interrupted.frame(2,1,false,true,bed,p,ext,false,false,true));assert(!interrupted.frame(3,1,false,false,bed,p,ext));
  SleepOrbit context;context.frame(0,1,false,true,bed,p,ext);context.frame(1,1,true,true,bed,p,ext);assert(context.frame(2,1,false,true,bed,p,ext,false,false,true));assert(!context.frame(3,2,false,true,bed,p,ext));
