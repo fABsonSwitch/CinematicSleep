@@ -31,6 +31,7 @@ inline bool stockSleepFade(bool owner,float r,float g,float b,float alpha) noexc
 inline bool restoreSleepFade(bool owner,float r,float g,float b,float previous,float current,float previousElapsed,float currentElapsed) noexcept {
  return current==0.f&&previousElapsed==currentElapsed&&stockSleepFade(owner,r,g,b,previous);
 }
+inline constexpr bool hbuiSleepSurface(std::string_view s) noexcept {return s=="ui://./hbui/gameplay.html";}
 inline constexpr bool exactBedScreen(std::string_view s) noexcept {
  return s=="in_bed_screen"||s=="sleep_screen"||s=="bed_screen"||s=="bed.in_bed_screen"||s=="bed.sleep_screen";
 }
