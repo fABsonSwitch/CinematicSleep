@@ -19,6 +19,7 @@ int main(){
  assert(!host.frame(63,1,false,true,bed,p,cfg));assert(host.frame(64,1,true,true,bed,p,cfg));assert(!host.frame(65,3,true,true,bed,p,cfg));
  assert(!host.frame(66,3,false,true,bed,p,cfg));assert(!host.frame(67,3,true,false,bed,p,cfg));assert(!host.frame(68,3,true,true,bed,p,cfg));
  // A guest can observe a native-confirmed bed before an awake camera frame.
+ SleepOrbit lateBed;assert(!lateBed.frame(1,7,true,true,bed,p,cfg));assert(lateBed.frame(2,7,true,true,bed,p,cfg,false,true));
  SleepOrbit delayed;assert(delayed.frame(1,5,true,true,bed,p,cfg,false,true));
  auto first=delayed.frame(2,5,true,true,bed,p,cfg);
  assert(!delayed.frame(3,5,true,false,bed,p,cfg,true,true));

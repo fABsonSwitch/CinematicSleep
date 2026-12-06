@@ -20,6 +20,7 @@ public:
   if(!sleeping){active_=false;wasSleeping_=false;awakeSeen_=true;previous_=live;cancelled_=paused_=pending_=false;return {};}
   bool edge=!wasSleeping_;wasSleeping_=true;
   if(edge)pending_=awakeSeen_||nativeBed;
+  else if(!awakeSeen_&&!active_&&!cancelled_&&nativeBed)pending_=true;
   if(!allowed){if(temporary)suspend(now);else cancel();return {};}
   if(cancelled_)return {};
   if(!active_&&pending_){s.normalize();cfg_=s;start_=awakeSeen_?previous_:live;anchor_=bed;theta_=std::atan2(start_.eye.z-bed.z,start_.eye.x-bed.x);elapsed_=0;last_=now;active_=true;pending_=false;}

@@ -44,7 +44,7 @@
 #include <nlohmann/json.hpp>
 #pragma comment(lib,"version.lib")
 namespace cs_native {
-std::atomic<bool> enabled=false, probeSleep=true, experiment=false;
+std::atomic<bool> enabled=false, probeSleep=true, experiment=false, presentationConfigured=true;
 constexpr char BuildId[]="CinematicSleep-dev8-definitive-20261206";
 cs::Settings settings{}; // configured before installing hooks; never changed while enabled
 std::atomic<unsigned> generation{0};
@@ -200,10 +200,10 @@ public:
  FrameSleepFade()=default;
  FrameSleepFade(FrameSleepFade const&)=delete;
  FrameSleepFade& operator=(FrameSleepFade const&)=delete;
- bool apply(){
-  if(identity||!cs_native_presentation::cameraActive())return identity!=nullptr;
+ bool apply(bool verifiedScope){
+  if(identity||(!verifiedScope&&!cs_native_presentation::cameraActive()))return identity!=nullptr;
   auto client=ll::service::getClientInstance();auto* p=client?client->getLocalPlayer():nullptr;
-  if(!p||p!=state.player||!p->isSleeping()||!p->hasRuntimeID())return false;
+  if(!p||p!=state.player||!p->mLevel||&p->getLevel()!=state.world||!p->isSleeping()||!p->hasRuntimeID())return false;
   auto* c=sleepFade(*client,*p);if(!c)return false;
   auto color=c->mColor.get();float a=c->mFadeAnimation->mCurrentValue;
   if(!cs::stockSleepFade(static_cast<bool>(c->mPlayerWasSleeping),color.r,color.g,color.b,a))return false;
@@ -228,10 +228,10 @@ public:
  }
 };
 thread_local FrameSleepFade* activeFade=nullptr;
-static void suppressSleepFade() noexcept {
+static void suppressSleepFade(bool verifiedScope=false) noexcept {
  if(!activeFade)return;
  try{
-  if(activeFade->apply()){
+  if(activeFade->apply(verifiedScope)){
    if(!state.fadeObserved){state.fadeObserved=true;logger().info("Dev7 stock sleep camera fade suppressed for render.");}
   }else if(!state.fadeObserved&&!state.fadeMissLogged&&state.started>0&&now()-state.started>2.0){
    state.fadeMissLogged=true;logger().warn("Dev7 stock fade component/tint not found; native fade retained.");
@@ -250,6 +250,7 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
  if(!enabled.load(std::memory_order_acquire)||!experiment.load()||frameInProgress) {origin(partialTick);return;}
  std::optional<FrameCameraScope> scope;
  FrameGuard guard;
+ bool previousMatch=state.viewMatched;
  submitted.reset();state.viewReached=false;state.viewMatched=false;cs_native_presentation::clear();
  frameSerial=++presentationSerial;if(!frameSerial)frameSerial=++presentationSerial;
  try{
@@ -257,10 +258,10 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
   if(!client||!validClient(*client)||!p||!p->mLevel||!p->isAlive()||!p->hasRuntimeID()){state.reset();cs_native_presentation::resetSession();}
   else{
    auto id=static_cast<std::uint64_t>(p->getRuntimeID().rawID);auto dim=static_cast<int>(p->getDimensionId());auto gen=generation.load();
-   if(state.gen!=gen||state.player!=p||state.world!=&p->getLevel()||state.id!=id||state.dim!=dim){state.reset();cs_native_presentation::resetSession();state.gen=gen;state.player=p;state.world=&p->getLevel();state.id=id;state.dim=dim;}
+   if(state.gen!=gen||state.player!=p||state.world!=&p->getLevel()||state.id!=id||state.dim!=dim){previousMatch=false;state.reset();cs_native_presentation::resetSession();state.gen=gen;state.player=p;state.world=&p->getLevel();state.id=id;state.dim=dim;}
    bool sleeping=p->isSleeping();
    if(!state.seen||state.sleeping!=sleeping){
-    cs_native_presentation::resetSession();state.fadeObserved=false;state.fadeMissLogged=false;state.recoveryLogged=false;state.recovery={};state.seen=true;state.sleeping=sleeping;state.failed=false;state.firstMatch=false;state.moving=false;state.denied=false;state.missed=0;state.attempts=0;state.started=0;
+    previousMatch=false;cs_native_presentation::resetSession();state.fadeObserved=false;state.fadeMissLogged=false;state.recoveryLogged=false;state.recovery={};state.seen=true;state.sleeping=sleeping;state.failed=false;state.firstMatch=false;state.moving=false;state.denied=false;state.missed=0;state.attempts=0;state.started=0;
     if(probeSleep)logger().info("Frame sleep state: sleeping={} dimension={}",sleeping,dim);
    }
    auto* camera=gameCamera(*client);auto t=now();
@@ -269,7 +270,7 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
    bool screenOK=!sleeping||safeScreen(*client);
    if(sleeping&&!screenOK){state.orbit.suspend(t);state.recovery.interrupted();}
    if(!camera){
-    if(sleeping){state.orbit.suspend(t);if(state.recovery.allowed(t))state.recovery.missed(t);}
+    if(sleeping){state.orbit.suspend(t);if(screenOK&&state.recovery.allowed(t))state.recovery.missed(t);}
     else state.orbit.reset();
    }else{
     auto pos=p->getPosition();
@@ -291,7 +292,10 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
  // and restores on every exit; it never changes the underlying sleep animation.
  {
   FrameSleepFade fade;activeFade=&fade;
-  // Only publish/suppress after a matching final view in this frame.
+  // A scoped early fade is needed if the native compositor samples before
+  // final-view creation. Only use a preceding match with a freshly applied
+  // pose in the same sleep session; never publish the ABI from this prediction.
+  if(submitted&&previousMatch&&!state.failed&&presentationConfigured.load())suppressSleepFade(true);
   origin(partialTick);
   activeFade=nullptr;
  }
@@ -356,7 +360,7 @@ class Mod{
 public:
  static Mod& instance(){static Mod m;return m;}
  bool load(){mod.getLogger().info("Build identity: {}",BuildId);try{auto path=mod.getConfigDir()/"settings.json";if(std::filesystem::exists(path)){
-  std::ifstream in(path);auto j=nlohmann::json::parse(in);configured=j.value("enabled",false);probeSleep=j.value("probeSleep",true);experiment=j.value("experimentalCamera",false);presentationRequested=j.value("cinematicPresentation",true);
+  std::ifstream in(path);auto j=nlohmann::json::parse(in);configured=j.value("enabled",false);probeSleep=j.value("probeSleep",true);experiment=j.value("experimentalCamera",false);presentationRequested=j.value("cinematicPresentation",true);presentationConfigured=presentationRequested;
   settings.radius=j.value("radius",35.);settings.height=j.value("height",20.);settings.speed=j.value("speed",5.);settings.entry=j.value("entry",1.);settings.clockwise=j.value("clockwise",true);settings.targetOffset=j.value("targetOffset",0.);settings.normalize();
  }else{std::filesystem::create_directories(path.parent_path());std::ofstream out(path);out<<nlohmann::json{{"enabled",false},{"probeSleep",true},{"experimentalCamera",false},{"cinematicPresentation",true}}.dump(2);}
  mod.getLogger().info("Settings: path={} enabled={} probeSleep={} experimentalCamera={}",path.string(),configured,probeSleep.load(),experiment.load());
