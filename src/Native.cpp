@@ -106,7 +106,7 @@ static void refreshCameraSettings(double t,bool readAtWake=false) noexcept {
 static bool versionOK(){
  auto v=ll::getLoaderVersion();
  logger().info("Version guard: loader={}, game={}",v.to_string(),ll::getGameVersion().to_string());
- if(v.major!=26||v.minor!=60||v.patch!=13)return false;
+ if(v.major!=26||v.minor!=60||v.patch!=14)return false;
  wchar_t path[32768];auto n=GetModuleFileNameW(nullptr,path,32768);if(!n||n>=32768)return false;
  DWORD h=0;auto bytes=GetFileVersionInfoSizeW(path,&h);if(!bytes||bytes>1024*1024)return false;
  std::vector<std::byte> data(bytes);if(!GetFileVersionInfoW(path,0,bytes,data.data()))return false;
