@@ -57,6 +57,16 @@
 #pragma comment(lib,"version.lib")
 namespace cs_native {
 std::atomic<bool> enabled=false, probeSleep=true, experiment=false, presentationConfigured=true;
+// Cross-thread ABI: server consumers read only this atomic deadline, never client state.
+static std::atomic_uint64_t fasterDaysLeaseUntil{0};
+static void publishFasterDaysLease(bool active) noexcept {
+ fasterDaysLeaseUntil.store(active ? GetTickCount64()+750 : 0,std::memory_order_release);
+}
+extern "C" __declspec(dllexport) std::uint32_t csFasterDaysLeaseAbi() noexcept {return 1;}
+extern "C" __declspec(dllexport) std::uint32_t csFasterDaysLeaseActive() noexcept {
+ auto until=fasterDaysLeaseUntil.load(std::memory_order_acquire);
+ return enabled.load(std::memory_order_acquire)&&until&&GetTickCount64()<until?1u:0u;
+}
 constexpr char BuildId[]="CinematicSleep-dev9-stability-r4";
 cs::Settings settings{}; // primary render thread after startup
 static std::filesystem::path settingsPath;
@@ -440,13 +450,13 @@ thread_local bool frameInProgress=false;
 struct FrameGuard {
  bool completed=false;
  FrameGuard(){frameInProgress=true;}
- ~FrameGuard(){skyDimension=nullptr;if(!completed)cs_native_presentation::clear();submitted.reset();activeScope=nullptr;activeFade=nullptr;frameInProgress=false;}
+ ~FrameGuard(){skyDimension=nullptr;if(!completed){cs_native_presentation::clear();publishFasterDaysLease(false);}submitted.reset();activeScope=nullptr;activeFade=nullptr;frameInProgress=false;}
 };
 LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
  &GameRenderer::renderCurrentFrame,void,float partialTick){
  if(!enabled.load(std::memory_order_acquire)||frameInProgress) {origin(partialTick);return;}
  refreshCameraSettings(now());
- if(!runtimeConfigured||!experiment.load()){state.reset();cs_native_presentation::clear();origin(partialTick);return;}
+ if(!runtimeConfigured||!experiment.load()){publishFasterDaysLease(false);state.reset();cs_native_presentation::clear();origin(partialTick);return;}
  std::optional<FrameCameraScope> scope;
  FrameGuard guard;
  submitted.reset();state.viewReached=false;state.viewMatched=false;cs_native_presentation::clear();
@@ -548,6 +558,8 @@ LL_TYPE_INSTANCE_HOOK(SleepFrame,ll::memory::HookPriority::Lowest,GameRenderer,
   activeFade=nullptr;
  }
  if(submitted){if(state.viewMatched&&!state.failed){state.recovery.matched();renewInput(state.player);}else{releaseInput();state.recovery.missed(now());state.orbit.suspend(now());if(state.recovery.failed()){state.failed=true;state.orbit.cancel();}}}
+ // Publish after the matched frame; visual sunrise may outlive the camera orbit.
+ publishFasterDaysLease(!state.failed&&(skyDimension!=nullptr||(submitted&&state.viewMatched)||(state.wakePending&&state.orbit.ownsShot())||state.sunrisePending));
  // End the current frame's authority even after a previously successful orbit.
  cs_native_presentation::clear();
  submitted.reset();activeScope=nullptr;scope.reset();guard.completed=true;
@@ -657,7 +669,7 @@ public:
   generation.fetch_add(1);enabled=true;
   mod.getLogger().info("Cinematic camera: camera={} presentationRequested={} extendedDuration={} complete360={}; visual sunrise is renderer-only; vanilla world time retained.",experiment.load(),presentationRequested,settings.postWakeHold,settings.complete360);return true;
  }catch(...){disable();return false;}}
- bool disable(){enabled=false;releaseInput();safetyCancel=false;generation.fetch_add(1);cs_native_presentation::setRequested(false);bool ok=cs_native_presentation::uninstall();if(!uninstallActions())ok=false;
+ bool disable(){enabled=false;publishFasterDaysLease(false);releaseInput();safetyCancel=false;generation.fetch_add(1);cs_native_presentation::setRequested(false);bool ok=cs_native_presentation::uninstall();if(!uninstallActions())ok=false;
   if(turnDeltaInstalled){if(SleepTurnDelta::unhook(true))turnDeltaInstalled=false;else ok=false;}
   if(turnInstalled){if(SleepTurn::unhook(true))turnInstalled=false;else ok=false;}
   if(inputTickInstalled){if(SleepInputTick::unhook(true))inputTickInstalled=false;else ok=false;}
